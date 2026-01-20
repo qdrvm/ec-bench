@@ -1,0 +1,54 @@
+# Build artifacts
+build/
+*.o
+*.a
+*.so
+*.exe
+ec_udp_prototype
+ec_udp_prototype_tests
+/.cache/*
+
+# Shadow simulator outputs
+shadow.data/
+sim-stats.json
+*.log
+
+# Generated configs
+shadow_*.yaml
+shadow_*.json
+shadow_nodes_*.json
+
+# Python cache
+__pycache__/
+*.pyc
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Temporary files
+*.tmp
+*.bak
+*~
+
+# Reports and analysis
+*.md
+!README.md
+
+# Test programs
+test_*
+!tests.cpp
+
+# Analysis files
+*_analysis.txt
+simulation_report_*.txt
+
+# Анализ (все .txt файлы кроме документации)
+*_analysis.txt
+analysis_*.txt
+simulation_*.txt
+
+# Логи Shadow
+shadow_*.log
