@@ -18,6 +18,9 @@
 #   ./generate_shadow_config.sh --nodes 200 --mode gossip --neighbours 50 --targets 8
 #   ./generate_shadow_config.sh --nodes 200 --topology atlas --atlas-path ./atlas.gml
 
+# Determine script directory (absolute path)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # Default parameters
 NODE_COUNT=100
 STOP_TIME="110s"
@@ -185,16 +188,16 @@ for i in $(seq 0 $((NODE_COUNT-1))); do
   
   # Determine launch arguments
   if [[ "$MODE" == "ec" ]]; then
-    ARGS="/home/iceseer/Work/ec_udp_prototype/$JSON_FILE $i"
+    ARGS="$SCRIPT_DIR/$JSON_FILE $i"
   else
-    ARGS="/home/iceseer/Work/ec_udp_prototype/$JSON_FILE $i --neighbours $NEIGHBOURS --targets $TARGETS"
+    ARGS="$SCRIPT_DIR/$JSON_FILE $i --neighbours $NEIGHBOURS --targets $TARGETS"
   fi
   
   cat >> "$YAML_FILE" << YAML_EOF
   node$i:
     network_node_id: 0
     processes:
-    - path: /home/iceseer/Work/ec_udp_prototype/build/ec_udp_prototype
+    - path: $SCRIPT_DIR/build/ec_udp_prototype
       args: $ARGS
       start_time: 1s
       expected_final_state: running
