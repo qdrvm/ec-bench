@@ -44,9 +44,9 @@ except ImportError:
 
 # Цвета для графиков
 COLORS = {
-    'gossip_1000_50_8': 'red',
-    'gossip_1000_10_5': 'blue',
-    'ec_1000': 'orange',
+    'gossip_200_50_8': 'red',
+    'gossip_200_10_5': 'blue',
+    'ec_200': 'orange',
     'ec_200_1200': 'orange',
     'ec_200_4kb': 'red',
     'ec_200_8kb': 'blue',
@@ -56,79 +56,79 @@ COLORS = {
 CONFIGURATIONS = [
     # График 1: 60 Кб, chunk 1200 байт, atlas
     {
-        'name': 'gossip_1000_50_8_60kb',
+        'name': 'gossip_200_50_8_60kb',
         'data_size_kb': 60,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 200,
         'mode': 'gossip',
         'neighbours': 50,
         'targets': 8,
         'topology': 'atlas',
         'graph_num': 1,
         'color': 'red',
-        'label': 'Gossip 1000 узлов neighbours=50 targets=8'
+        'label': 'Gossip 200 узлов neighbours=50 targets=8'
     },
     {
-        'name': 'gossip_1000_10_5_60kb',
+        'name': 'gossip_200_10_5_60kb',
         'data_size_kb': 60,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 200,
         'mode': 'gossip',
         'neighbours': 10,
         'targets': 5,
         'topology': 'atlas',
         'graph_num': 1,
         'color': 'blue',
-        'label': 'Gossip 1000 узлов neighbours=10 targets=5'
+        'label': 'Gossip 200 узлов neighbours=10 targets=5'
     },
     {
-        'name': 'ec_1000_60kb',
+        'name': 'ec_200_60kb',
         'data_size_kb': 60,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 200,
         'mode': 'ec',
         'topology': 'atlas',
         'graph_num': 1,
         'color': 'orange',
-        'label': 'Erasure Coding 1000 узлов'
+        'label': 'Erasure Coding 200 узлов'
     },
     # График 2: 16 Кб, chunk 1200 байт, atlas
     {
-        'name': 'gossip_1000_50_8_16kb',
+        'name': 'gossip_200_50_8_16kb',
         'data_size_kb': 16,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 200,
         'mode': 'gossip',
         'neighbours': 50,
         'targets': 8,
         'topology': 'atlas',
         'graph_num': 2,
         'color': 'red',
-        'label': 'Gossip 1000 узлов neighbours=50 targets=8'
+        'label': 'Gossip 200 узлов neighbours=50 targets=8'
     },
     {
-        'name': 'gossip_1000_10_5_16kb',
+        'name': 'gossip_200_10_5_16kb',
         'data_size_kb': 16,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 200,
         'mode': 'gossip',
         'neighbours': 10,
         'targets': 5,
         'topology': 'atlas',
         'graph_num': 2,
         'color': 'blue',
-        'label': 'Gossip 1000 узлов neighbours=10 targets=5'
+        'label': 'Gossip 200 узлов neighbours=10 targets=5'
     },
     {
-        'name': 'ec_1000_16kb',
+        'name': 'ec_200_16kb',
         'data_size_kb': 16,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 200,
         'mode': 'ec',
         'topology': 'atlas',
         'graph_num': 2,
         'color': 'orange',
-        'label': 'Erasure Coding 1000 узлов'
+        'label': 'Erasure Coding 200 узлов'
     },
     # График 3: 256 Кб, разные размеры чанков, atlas
     {
@@ -266,7 +266,7 @@ def generate_shadow_config(config: Dict) -> Path:
     return yaml_path
 
 
-def run_simulation(yaml_path: Path) -> bool:
+def run_simulation(yaml_path: Path, config_name: str) -> bool:
     """Запускает симуляцию shadow"""
     print(f"  🚀 Запуск симуляции...")
     
@@ -289,20 +289,38 @@ def run_simulation(yaml_path: Path) -> bool:
         print(f"  ❌ Ошибка симуляции. См. {log_file}")
         return False
     
+    # Сохраняем shadow.data для этой конфигурации
+    saved_data_dir = SCRIPT_DIR / f"shadow.data.{config_name}"
+    if shadow_data_dir.exists():
+        if saved_data_dir.exists():
+            shutil.rmtree(saved_data_dir)
+        shutil.copytree(shadow_data_dir, saved_data_dir)
+        print(f"  💾 Логи сохранены в shadow.data.{config_name}")
+    
     print(f"  ✅ Симуляция завершена")
     return True
 
 
-def analyze_logs_for_recovery_percentage(config: Dict) -> Optional[List[Tuple[float, float]]]:
+def analyze_logs_for_recovery_percentage(config: Dict, use_saved_data: bool = False) -> Optional[List[Tuple[float, float]]]:
     """
     Анализирует логи и возвращает список (время_мс, процент_восстановивших)
     для каждого слота
+    
+    Args:
+        config: Конфигурация симуляции
+        use_saved_data: Если True, использует сохраненные логи из shadow.data.{config_name}
     """
     print(f"  📊 Анализ логов...")
     
-    log_files = list((SCRIPT_DIR / "shadow.data" / "hosts").glob("node*/ec_udp_prototype.*.stdout"))
+    # Определяем директорию с логами
+    if use_saved_data:
+        log_dir = SCRIPT_DIR / f"shadow.data.{config['name']}"
+    else:
+        log_dir = SCRIPT_DIR / "shadow.data"
+    
+    log_files = list((log_dir / "hosts").glob("node*/ec_udp_prototype.*.stdout"))
     if not log_files:
-        print(f"  ❌ Логи не найдены")
+        print(f"  ❌ Логи не найдены в {log_dir}")
         return None
     
     # Парсим логи
@@ -526,7 +544,14 @@ def plot_graph(graph_num: int, configs: List[Dict], all_data: Dict[str, List[Tup
     
     plt.grid(True, alpha=0.3)
     plt.legend(fontsize=10)
-    plt.xlim(left=0)
+    
+    # Устанавливаем диапазон по оси X
+    if graph_num == 3:
+        # Для графика 3 устанавливаем диапазон 25-55 мс для лучшей видимости всех графиков
+        plt.xlim(25, 55)
+    else:
+        plt.xlim(left=0)
+    
     plt.ylim(0, 105)
     
     output_file = SCRIPT_DIR / f"graph_{graph_num}.png"
@@ -589,12 +614,12 @@ def main():
                 continue
             
             # Запускаем симуляцию
-            if not run_simulation(yaml_path):
+            if not run_simulation(yaml_path, config['name']):
                 print(f"  ❌ Пропуск конфигурации {config['name']} из-за ошибки симуляции")
                 continue
             
-            # Анализируем логи
-            data_points = analyze_logs_for_recovery_percentage(config)
+            # Анализируем логи (используем текущие логи из shadow.data)
+            data_points = analyze_logs_for_recovery_percentage(config, use_saved_data=False)
             if data_points:
                 all_data[config['name']] = data_points
         
