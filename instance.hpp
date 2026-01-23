@@ -65,7 +65,7 @@ private:
         : context_(context)
         , network_(Network::create(context))
         , data_source_(std::make_unique<DataSource>(context.current_index, context.nodes.size()))
-        , routing_(std::make_unique<Routing>(context.nodes.size()))
+        , routing_(std::make_unique<Routing>(context.nodes.size(), Config::kChunkSize, Config::kRecoveryRatio))
         , data_verifier_(std::make_unique<DataVerifier>(context.current_index, context.nodes.size())) {
     }
     

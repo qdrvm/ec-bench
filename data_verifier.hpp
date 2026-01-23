@@ -117,9 +117,12 @@ private:
                    " from node ", key.source_node);
         
         // Create encoder for decoding
-        auto create_result = ec_cpp::create(n_validators_);
+        // Важно: используем msg.total_shards (фактическое количество валидаторов, использованное при кодировании),
+        // а не n_validators_ (количество узлов в сети), так как после наших изменений
+        // оптимальное количество валидаторов может отличаться от количества узлов
+        auto create_result = ec_cpp::create(msg.total_shards);
         if (ec_cpp::resultHasError(create_result)) {
-            Logger::log("Node ", node_index_, ": Failed to create decoder");
+            Logger::log("Node ", node_index_, ": Failed to create decoder for ", msg.total_shards, " validators");
             stats_.messages_recovered_err++;
             msg.recovered = true;
             return false;

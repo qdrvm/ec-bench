@@ -8,7 +8,7 @@
 struct NetData {
     uint64_t slot;           // Slot number
     uint32_t source_node;    // Index of node that created the data
-    uint32_t shard_index;    // Shard index (corresponds to recipient's node_index)
+    uint32_t shard_index;    // Shard index in the original shards array (0, 1, 2, ...)
     uint32_t total_shards;   // Total number of shards (n_validators)
     uint32_t recovery_threshold; // Minimum number of shards for recovery (k)
     uint32_t original_size;  // Original data size

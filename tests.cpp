@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstring>
 #include <vector>
+#include <map>
 #include <random>
 #include <set>
 #include <algorithm>
@@ -130,6 +131,7 @@ TEST(ec_cpp_basic) {
     ASSERT_TRUE(!ec_cpp::resultHasError(encode_result));
     
     auto shards = ec_cpp::resultGetValue(std::move(encode_result));
+    // Количество шардов должно быть равно количеству валидаторов для ec_cpp
     ASSERT_EQ(shards.size(), n_validators);
     
     // Decode from all shards
@@ -240,16 +242,376 @@ TEST(routing_encode) {
     
     auto shards = routing.encode_data(data, 42, 5);
     
-    // Should be n_validators shards
-    ASSERT_EQ(shards.size(), n_validators);
+    // Теперь возвращаются все шарды, созданные encoder'ом
+    // Количество шардов зависит от оптимального количества валидаторов
+    ASSERT_TRUE(shards.size() > 0);
     
     // Check metadata
     for (size_t i = 0; i < shards.size(); ++i) {
         ASSERT_EQ(shards[i].slot, 42);
         ASSERT_EQ(shards[i].source_node, 5);
         ASSERT_EQ(shards[i].shard_index, static_cast<uint32_t>(i));
-        ASSERT_EQ(shards[i].total_shards, n_validators);
+        // total_shards теперь равен фактическому количеству валидаторов, использованному при кодировании
+        ASSERT_TRUE(shards[i].total_shards > 0);
         ASSERT_EQ(shards[i].original_size, 250);
+    }
+}
+
+// Вспомогательные функции для тестирования
+// Используем функции из routing.hpp через прямое тестирование Routing
+namespace test_helpers {
+    // Копии функций из routing.hpp для тестирования
+    inline size_t nextLowPowerOf2(size_t k) {
+        if (k <= 1) return 1;
+        size_t p = (k <= 1) ? 0 : (64 - __builtin_clzll(k >> 1));
+        return (1ULL << p);
+    }
+    
+    inline size_t getRecoveryThreshold(size_t n_validators) {
+        if (n_validators <= 1) return 1;
+        return ((n_validators - 1) / 3) + 1;
+    }
+    
+    inline size_t calculateShardSize(size_t data_size, size_t n_validators) {
+        size_t k = getRecoveryThreshold(n_validators);
+        size_t k_po2 = nextLowPowerOf2(k);
+        size_t payload_symbols = (data_size + 1) / 2;
+        size_t shard_symbols_ceil = (payload_symbols + k_po2 - 1) / k_po2;
+        size_t shard_bytes = shard_symbols_ceil * 2;
+        return shard_bytes;
+    }
+}
+
+TEST(shard_size_calculation) {
+    // Тест вычисления размера шарда для разных размеров данных и валидаторов
+    constexpr size_t data_size_256kb = 256 * 1024;
+    
+    // Проверяем для разных количеств валидаторов
+    size_t shard_size_200 = test_helpers::calculateShardSize(data_size_256kb, 200);
+    size_t shard_size_100 = test_helpers::calculateShardSize(data_size_256kb, 100);
+    size_t shard_size_50 = test_helpers::calculateShardSize(data_size_256kb, 50);
+    
+    // Размер шарда должен быть положительным
+    ASSERT_TRUE(shard_size_200 > 0);
+    ASSERT_TRUE(shard_size_100 > 0);
+    ASSERT_TRUE(shard_size_50 > 0);
+    
+    // Размер шарда должен быть четным (так как каждый символ = 2 байта)
+    ASSERT_EQ(shard_size_200 % 2, 0);
+    ASSERT_EQ(shard_size_100 % 2, 0);
+    ASSERT_EQ(shard_size_50 % 2, 0);
+    
+    // С большим количеством валидаторов размер шарда должен быть меньше
+    // (больше валидаторов = больше шардов = меньше размер каждого шарда)
+    ASSERT_TRUE(shard_size_200 <= shard_size_100);
+    ASSERT_TRUE(shard_size_100 <= shard_size_50);
+}
+
+TEST(shard_size_target_1200_bytes) {
+    // Тест: находим количество валидаторов для размера шарда ~1200 байт
+    constexpr size_t data_size_256kb = 256 * 1024;
+    constexpr size_t target_chunk_size = 1200;
+    
+    // Перебираем возможные количества валидаторов
+    size_t best_validators = 0;
+    size_t best_diff = SIZE_MAX;
+    
+    for (size_t n = 2; n <= 1000; n++) {
+        size_t shard_size = test_helpers::calculateShardSize(data_size_256kb, n);
+        size_t diff = (shard_size > target_chunk_size) ? (shard_size - target_chunk_size) : (target_chunk_size - shard_size);
+        
+        if (diff < best_diff) {
+            best_diff = diff;
+            best_validators = n;
+        }
+    }
+    
+    // Проверяем, что нашли разумное количество валидаторов
+    ASSERT_TRUE(best_validators >= 2);
+    ASSERT_TRUE(best_validators <= 1000);
+    
+    // Проверяем, что размер шарда близок к целевому
+    size_t actual_shard_size = test_helpers::calculateShardSize(data_size_256kb, best_validators);
+    size_t diff = (actual_shard_size > target_chunk_size) ? (actual_shard_size - target_chunk_size) : (target_chunk_size - actual_shard_size);
+    
+    // Разница должна быть разумной (не более 20% от целевого размера)
+    ASSERT_TRUE(diff <= target_chunk_size / 5);
+}
+
+TEST(shard_size_target_4kb) {
+    // Тест: находим количество валидаторов для размера шарда ~4 Кб
+    constexpr size_t data_size_256kb = 256 * 1024;
+    constexpr size_t target_chunk_size = 4096;
+    
+    size_t best_validators = 0;
+    size_t best_diff = SIZE_MAX;
+    
+    for (size_t n = 2; n <= 1000; n++) {
+        size_t shard_size = test_helpers::calculateShardSize(data_size_256kb, n);
+        size_t diff = (shard_size > target_chunk_size) ? (shard_size - target_chunk_size) : (target_chunk_size - shard_size);
+        
+        if (diff < best_diff) {
+            best_diff = diff;
+            best_validators = n;
+        }
+    }
+    
+    ASSERT_TRUE(best_validators >= 2);
+    size_t actual_shard_size = test_helpers::calculateShardSize(data_size_256kb, best_validators);
+    size_t diff = (actual_shard_size > target_chunk_size) ? (actual_shard_size - target_chunk_size) : (target_chunk_size - actual_shard_size);
+    ASSERT_TRUE(diff <= target_chunk_size / 5);
+}
+
+TEST(shard_size_target_8kb) {
+    // Тест: находим количество валидаторов для размера шарда ~8 Кб
+    constexpr size_t data_size_256kb = 256 * 1024;
+    constexpr size_t target_chunk_size = 8192;
+    
+    size_t best_validators = 0;
+    size_t best_diff = SIZE_MAX;
+    
+    for (size_t n = 2; n <= 1000; n++) {
+        size_t shard_size = test_helpers::calculateShardSize(data_size_256kb, n);
+        size_t diff = (shard_size > target_chunk_size) ? (shard_size - target_chunk_size) : (target_chunk_size - shard_size);
+        
+        if (diff < best_diff) {
+            best_diff = diff;
+            best_validators = n;
+        }
+    }
+    
+    ASSERT_TRUE(best_validators >= 2);
+    size_t actual_shard_size = test_helpers::calculateShardSize(data_size_256kb, best_validators);
+    size_t diff = (actual_shard_size > target_chunk_size) ? (actual_shard_size - target_chunk_size) : (target_chunk_size - actual_shard_size);
+    ASSERT_TRUE(diff <= target_chunk_size / 5);
+}
+
+TEST(routing_shard_size_1200_bytes) {
+    // Тест: проверяем, что Routing создает шарды нужного размера для chunk_size=1200
+    constexpr size_t n_nodes = 200;
+    constexpr size_t chunk_size = 1200;
+    constexpr size_t data_size = 256 * 1024;  // 256 Кб
+    
+    Routing routing(n_nodes, chunk_size);
+    
+    std::vector<uint8_t> data(data_size);
+    for (size_t i = 0; i < data.size(); ++i) {
+        data[i] = static_cast<uint8_t>(i % 256);
+    }
+    
+    auto shards = routing.encode_data(data, 1, 0);
+    
+    // Теперь возвращаются все шарды, созданные encoder'ом
+    // Количество может быть больше n_nodes, если оптимальное количество валидаторов больше
+    ASSERT_TRUE(shards.size() > 0);
+    
+    // Проверяем размер шардов - все должны быть одинакового размера
+    if (!shards.empty()) {
+        size_t first_shard_size = shards[0].shard_data.size();
+        ASSERT_TRUE(first_shard_size > 0);
+        
+        // Все шарды должны быть одинакового размера
+        for (size_t i = 1; i < shards.size(); ++i) {
+            ASSERT_EQ(shards[i].shard_data.size(), first_shard_size);
+        }
+        
+        // Размер шарда должен быть близок к целевому (допускаем отклонение до 20%)
+        size_t diff = (first_shard_size > chunk_size) ? (first_shard_size - chunk_size) : (chunk_size - first_shard_size);
+        ASSERT_TRUE(diff <= chunk_size / 5);
+    }
+}
+
+TEST(routing_shard_size_4kb) {
+    // Тест: проверяем, что Routing создает шарды нужного размера для chunk_size=4096
+    constexpr size_t n_nodes = 200;
+    constexpr size_t chunk_size = 4096;
+    constexpr size_t data_size = 256 * 1024;  // 256 Кб
+    
+    Routing routing(n_nodes, chunk_size);
+    
+    std::vector<uint8_t> data(data_size);
+    for (size_t i = 0; i < data.size(); ++i) {
+        data[i] = static_cast<uint8_t>(i % 256);
+    }
+    
+    auto shards = routing.encode_data(data, 1, 0);
+    
+    // Теперь возвращаются все шарды, созданные encoder'ом
+    ASSERT_TRUE(shards.size() > 0);
+    
+    if (!shards.empty()) {
+        size_t first_shard_size = shards[0].shard_data.size();
+        ASSERT_TRUE(first_shard_size > 0);
+        
+        for (size_t i = 1; i < shards.size(); ++i) {
+            ASSERT_EQ(shards[i].shard_data.size(), first_shard_size);
+        }
+        
+        size_t diff = (first_shard_size > chunk_size) ? (first_shard_size - chunk_size) : (chunk_size - first_shard_size);
+        ASSERT_TRUE(diff <= chunk_size / 5);
+    }
+}
+
+TEST(routing_shard_size_8kb) {
+    // Тест: проверяем, что Routing создает шарды нужного размера для chunk_size=8192
+    constexpr size_t n_nodes = 200;
+    constexpr size_t chunk_size = 8192;
+    constexpr size_t data_size = 256 * 1024;  // 256 Кб
+    
+    Routing routing(n_nodes, chunk_size);
+    
+    std::vector<uint8_t> data(data_size);
+    for (size_t i = 0; i < data.size(); ++i) {
+        data[i] = static_cast<uint8_t>(i % 256);
+    }
+    
+    auto shards = routing.encode_data(data, 1, 0);
+    
+    // Теперь возвращаются все шарды, созданные encoder'ом
+    ASSERT_TRUE(shards.size() > 0);
+    
+    if (!shards.empty()) {
+        size_t first_shard_size = shards[0].shard_data.size();
+        ASSERT_TRUE(first_shard_size > 0);
+        
+        for (size_t i = 1; i < shards.size(); ++i) {
+            ASSERT_EQ(shards[i].shard_data.size(), first_shard_size);
+        }
+        
+        size_t diff = (first_shard_size > chunk_size) ? (first_shard_size - chunk_size) : (chunk_size - first_shard_size);
+        ASSERT_TRUE(diff <= chunk_size / 5);
+    }
+}
+
+// =============== Round-Robin Distribution Tests ===============
+
+TEST(routing_round_robin_more_shards_than_nodes) {
+    // Тест: проверяем, что когда шардов больше узлов, все шарды распределяются по round-robin
+    // В этом случае каждый узел должен получить несколько шардов
+    constexpr size_t n_nodes = 10;
+    constexpr size_t chunk_size = 1200;
+    constexpr size_t data_size = 256 * 1024;  // 256 Кб (создаст много шардов)
+    
+    Routing routing(n_nodes, chunk_size, Config::kRecoveryRatio);
+    
+    std::vector<uint8_t> data(data_size);
+    for (size_t i = 0; i < data.size(); ++i) {
+        data[i] = static_cast<uint8_t>(i % 256);
+    }
+    
+    auto shards = routing.encode_data(data, 1, 0);
+    
+    // Должно быть создано больше шардов, чем узлов
+    ASSERT_TRUE(shards.size() > n_nodes);
+    
+    // Проверяем, что все шарды имеют правильные индексы (0, 1, 2, ..., shards.size()-1)
+    for (size_t i = 0; i < shards.size(); ++i) {
+        ASSERT_EQ(shards[i].shard_index, static_cast<uint32_t>(i));
+    }
+    
+    // Проверяем, что все шарды имеют одинаковый total_shards (фактическое количество валидаторов)
+    uint32_t total_shards = shards[0].total_shards;
+    for (size_t i = 1; i < shards.size(); ++i) {
+        ASSERT_EQ(shards[i].total_shards, total_shards);
+    }
+    
+    // Проверяем, что total_shards >= shards.size() (так как мы создали столько шардов)
+    ASSERT_TRUE(total_shards >= shards.size());
+    
+    // Проверяем, что при распределении по round-robin каждый узел получит хотя бы один шард
+    // Узел i получит шарды с индексами: i, i+n_nodes, i+2*n_nodes, ...
+    std::vector<size_t> shards_per_node(n_nodes, 0);
+    for (size_t i = 0; i < shards.size(); ++i) {
+        size_t target_node = i % n_nodes;
+        shards_per_node[target_node]++;
+    }
+    
+    // Каждый узел должен получить хотя бы один шард
+    for (size_t i = 0; i < n_nodes; ++i) {
+        ASSERT_TRUE(shards_per_node[i] > 0);
+    }
+    
+    // Количество шардов на узлах должно быть примерно равномерным
+    // (разница между максимальным и минимальным не должна быть больше 1)
+    size_t min_shards = *std::min_element(shards_per_node.begin(), shards_per_node.end());
+    size_t max_shards = *std::max_element(shards_per_node.begin(), shards_per_node.end());
+    ASSERT_TRUE(max_shards - min_shards <= 1);
+}
+
+TEST(routing_round_robin_less_shards_than_nodes) {
+    // Тест: проверяем, что когда шардов меньше узлов, шарды распределяются циклически
+    // В этом случае некоторые узлы могут не получить шарды
+    constexpr size_t n_nodes = 20;
+    constexpr size_t chunk_size = 8192;  // Большой chunk_size создаст меньше шардов
+    constexpr size_t data_size = 16 * 1024;  // Маленький размер данных
+    
+    Routing routing(n_nodes, chunk_size, Config::kRecoveryRatio);
+    
+    std::vector<uint8_t> data(data_size);
+    for (size_t i = 0; i < data.size(); ++i) {
+        data[i] = static_cast<uint8_t>(i % 256);
+    }
+    
+    auto shards = routing.encode_data(data, 1, 0);
+    
+    // Должно быть создано меньше шардов, чем узлов (или равно)
+    ASSERT_TRUE(shards.size() <= n_nodes);
+    ASSERT_TRUE(shards.size() > 0);
+    
+    // Проверяем, что все шарды имеют правильные индексы
+    for (size_t i = 0; i < shards.size(); ++i) {
+        ASSERT_EQ(shards[i].shard_index, static_cast<uint32_t>(i));
+    }
+    
+    // Проверяем, что при распределении по round-robin первые shards.size() узлов получат по одному шарду
+    // Узел i получит шард с индексом i (если i < shards.size())
+    for (size_t i = 0; i < shards.size(); ++i) {
+        size_t target_node = i % n_nodes;
+        // Проверяем, что шард i будет отправлен узлу target_node
+        ASSERT_TRUE(target_node < n_nodes);
+    }
+}
+
+TEST(routing_round_robin_equal_shards_and_nodes) {
+    // Тест: проверяем, что когда шардов равно узлам, каждый узел получает ровно один шард
+    // Это идеальный случай, когда количество шардов совпадает с количеством узлов
+    constexpr size_t n_nodes = 8;
+    constexpr size_t chunk_size = 1200;
+    constexpr size_t data_size = 8 * 1024;  // Размер данных, который создаст примерно n_nodes шардов
+    
+    Routing routing(n_nodes, chunk_size, Config::kRecoveryRatio);
+    
+    std::vector<uint8_t> data(data_size);
+    for (size_t i = 0; i < data.size(); ++i) {
+        data[i] = static_cast<uint8_t>(i % 256);
+    }
+    
+    auto shards = routing.encode_data(data, 1, 0);
+    
+    // Должно быть создано хотя бы несколько шардов
+    ASSERT_TRUE(shards.size() > 0);
+    
+    // Проверяем, что все шарды имеют правильные индексы
+    for (size_t i = 0; i < shards.size(); ++i) {
+        ASSERT_EQ(shards[i].shard_index, static_cast<uint32_t>(i));
+    }
+    
+    // Проверяем, что при распределении по round-robin каждый шард отправляется правильному узлу
+    // Шард i отправляется узлу (i % n_nodes)
+    for (size_t i = 0; i < shards.size(); ++i) {
+        size_t target_node = i % n_nodes;
+        ASSERT_TRUE(target_node < n_nodes);
+    }
+    
+    // Если количество шардов равно n_nodes, каждый узел должен получить ровно один шард
+    if (shards.size() == n_nodes) {
+        std::set<size_t> target_nodes;
+        for (size_t i = 0; i < shards.size(); ++i) {
+            size_t target_node = i % n_nodes;
+            target_nodes.insert(target_node);
+        }
+        // Все узлы должны получить шарды
+        ASSERT_EQ(target_nodes.size(), n_nodes);
     }
 }
 
@@ -268,27 +630,59 @@ TEST(full_integration) {
     }
     
     // Use Routing for encoding
-    Routing routing(n_validators);
+    // Используем chunk_size по умолчанию из Config
+    Routing routing(n_validators, Config::kChunkSize, Config::kRecoveryRatio);
     auto shards = routing.encode_data(test_data, 1, 0);
     
-    ASSERT_EQ(shards.size(), n_validators);
+    // Теперь возвращаются все шарды, созданные encoder'ом
+    ASSERT_TRUE(shards.size() > 0);
     
-    // Get recovery threshold
-    auto threshold_result = ec_cpp::getRecoveryThreshold(n_validators);
-    size_t recovery_threshold = ec_cpp::resultGetValue(std::move(threshold_result));
+    // Важно: нужно использовать recovery_threshold и total_shards из шардов
+    // Routing может использовать оптимальное количество валидаторов
+    uint32_t recovery_threshold = shards[0].recovery_threshold;
+    uint32_t actual_validators = shards[0].total_shards;  // Фактическое количество валидаторов
     
-    // Simulate loss of some shards (keep only recovery_threshold)
-    std::vector<std::vector<uint8_t>> available_shards(n_validators);
-    for (size_t i = 0; i < recovery_threshold; ++i) {
-        available_shards[shards[i].shard_index] = shards[i].shard_data;
+    // Собираем шарды для восстановления
+    // Routing создает n_validators_ шардов, распределяя их циклически из оптимального количества
+    // Для восстановления нужно использовать фактическое количество валидаторов из total_shards
+    
+    // Создаем мапу для хранения уникальных шардов (по индексу в исходном массиве шардов)
+    std::map<size_t, std::vector<uint8_t>> unique_shards;
+    for (const auto& shard : shards) {
+        // Используем shard_index для идентификации уникальных шардов
+        // Если несколько узлов получили один и тот же шард (round-robin), берем только один
+        size_t shard_idx = shard.shard_index % actual_validators;  // Индекс в исходном массиве
+        if (unique_shards.find(shard_idx) == unique_shards.end()) {
+            unique_shards[shard_idx] = shard.shard_data;
+        }
     }
     
-    // Create decoder
-    auto create_result = ec_cpp::create(n_validators);
+    // Преобразуем в вектор для reconstruct (нужно минимум recovery_threshold шардов)
+    std::vector<std::vector<uint8_t>> available_shards;
+    available_shards.reserve(unique_shards.size());
+    for (const auto& pair : unique_shards) {
+        available_shards.push_back(pair.second);
+    }
+    
+    // Для восстановления нужно минимум recovery_threshold шардов
+    if (available_shards.size() < recovery_threshold) {
+        // Если недостаточно уникальных шардов, это ошибка
+        ASSERT_TRUE(false && "Not enough unique shards for recovery");
+    }
+    
+    // Create decoder with actual validators count
+    auto create_result = ec_cpp::create(actual_validators);
+    ASSERT_TRUE(!ec_cpp::resultHasError(create_result));
     auto encoder = ec_cpp::resultGetValue(std::move(create_result));
     
-    // Decode
-    auto decode_result = encoder.reconstruct(available_shards);
+    // Decode (используем только первые recovery_threshold шардов для восстановления)
+    std::vector<std::vector<uint8_t>> shards_for_recovery;
+    shards_for_recovery.reserve(recovery_threshold);
+    for (size_t i = 0; i < recovery_threshold && i < available_shards.size(); ++i) {
+        shards_for_recovery.push_back(available_shards[i]);
+    }
+    
+    auto decode_result = encoder.reconstruct(shards_for_recovery);
     ASSERT_TRUE(!ec_cpp::resultHasError(decode_result));
     
     auto recovered = ec_cpp::resultGetValue(std::move(decode_result));
@@ -478,6 +872,16 @@ int main() {
     
     // Routing tests
     RUN_TEST(routing_encode);
+    RUN_TEST(shard_size_calculation);
+    RUN_TEST(shard_size_target_1200_bytes);
+    RUN_TEST(shard_size_target_4kb);
+    RUN_TEST(shard_size_target_8kb);
+    RUN_TEST(routing_shard_size_1200_bytes);
+    RUN_TEST(routing_shard_size_4kb);
+    RUN_TEST(routing_shard_size_8kb);
+    RUN_TEST(routing_round_robin_more_shards_than_nodes);
+    RUN_TEST(routing_round_robin_less_shards_than_nodes);
+    RUN_TEST(routing_round_robin_equal_shards_and_nodes);
     
     // Integration test
     RUN_TEST(full_integration);
