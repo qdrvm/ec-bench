@@ -45,21 +45,50 @@ namespace {
         return shard_bytes;
     }
     
-    // Находит оптимальное количество валидаторов для заданного размера чанка
-    // Возвращает количество валидаторов, при котором размер шарда максимально близок к chunk_size
-    // Размер шарда не монотонен, поэтому перебираем все значения в разумном диапазоне
+    // Вычисляет размер NetData при сериализации для заданных параметров
+    // Формат: [type:1][slot:8][source_node:4][shard_index:4][total_shards:4][shard_size:4]
+    //         [shard_data:variable][bitfield_size:4][bitfield_data:variable]
+    // bitfield_data = [num_bits:8][data:(total_shards+7)/8]
+    inline size_t calculateNetDataSize(size_t shard_data_size, size_t total_shards) {
+        // Message type
+        size_t size = 1;
+        // Header: slot(8) + source_node(4) + shard_index(4) + total_shards(4) + shard_size(4)
+        size += 8 + 4 + 4 + 4 + 4;
+        // Shard data
+        size += shard_data_size;
+        // Bitfield size field
+        size += 4;
+        // Bitfield: num_bits(8) + data((total_shards+7)/8)
+        size += 8 + (total_shards + 7) / 8;
+        
+        return size;
+    }
+    
+    // Находит оптимальное количество валидаторов для заданного размера чанка с учетом MTU
+    // Возвращает количество валидаторов, при котором размер NetData не превышает MTU
+    // и размер шарда максимально близок к target_chunk_size
     inline size_t findOptimalValidators(size_t data_size, size_t target_chunk_size, size_t min_validators = 2, size_t max_validators = 65536) {
         size_t best_validators = min_validators;
         size_t best_diff = SIZE_MAX;
+        bool found_valid = false;
         
         // Ограничиваем максимальное количество валидаторов разумным значением
-        // Для больших данных может потребоваться больше валидаторов
         size_t effective_max = std::min(max_validators, static_cast<size_t>(65536));
         
         // Перебираем возможные количества валидаторов
-        // Используем шаг для ускорения поиска (можно перебирать каждое значение)
         for (size_t n = min_validators; n <= effective_max; n++) {
             size_t shard_size = calculateShardSize(data_size, n);
+            
+            // Проверяем, что NetData поместится в MTU
+            size_t netdata_size = calculateNetDataSize(shard_size, n);
+            if (netdata_size > Config::kMaxUdpPayload) {
+                // Этот вариант не подходит, пропускаем
+                continue;
+            }
+            
+            found_valid = true;
+            
+            // Вычисляем разницу от целевого размера
             size_t diff = (shard_size > target_chunk_size) ? (shard_size - target_chunk_size) : (target_chunk_size - shard_size);
             
             if (diff < best_diff) {
@@ -70,6 +99,20 @@ namespace {
             // Если нашли точное совпадение, можно остановиться
             if (diff == 0) {
                 break;
+            }
+        }
+        
+        // Если не нашли ни одного варианта, который помещается в MTU,
+        // возвращаем вариант с минимальным размером NetData
+        if (!found_valid) {
+            size_t min_netdata_size = SIZE_MAX;
+            for (size_t n = min_validators; n <= effective_max; n++) {
+                size_t shard_size = calculateShardSize(data_size, n);
+                size_t netdata_size = calculateNetDataSize(shard_size, n);
+                if (netdata_size < min_netdata_size) {
+                    min_netdata_size = netdata_size;
+                    best_validators = n;
+                }
             }
         }
         
@@ -99,22 +142,28 @@ public:
             return {};
         }
         
-        // Вычисляем оптимальное количество валидаторов для достижения нужного размера шарда
-        // Используем chunk_size_ как целевой размер шарда
-        // Важно: оптимальное количество может быть меньше реального количества узлов
-        // Главное - правильно вычислить размер шарда, чтобы он поместился в пакет
+        // Вычисляем оптимальное количество валидаторов с учетом MTU
+        // Используем chunk_size_ как целевой размер шарда, но проверяем, что NetData поместится в MTU
         size_t optimal_validators = findOptimalValidators(data.size(), chunk_size_, 2, 65536);
         
         // Используем оптимальное количество валидаторов для кодирования
-        // Это позволит получить нужный размер шарда
         size_t validators_to_use = optimal_validators;
         
-        // Вычисляем ожидаемый размер шарда для отладки
+        // Вычисляем ожидаемый размер шарда и NetData для отладки
         size_t expected_shard_size = calculateShardSize(data.size(), validators_to_use);
+        size_t expected_netdata_size = calculateNetDataSize(expected_shard_size, validators_to_use);
         
         Logger::log("Routing: encoding ", data.size(), " bytes for ", n_validators_, " nodes");
         Logger::log("Routing: using ", validators_to_use, " validators for optimal shard size (target: ", chunk_size_, 
-                   " bytes, expected: ", expected_shard_size, " bytes)");
+                   " bytes, expected shard: ", expected_shard_size, " bytes, NetData size: ", expected_netdata_size, 
+                   " bytes, MTU limit: ", Config::kMaxUdpPayload, " bytes)");
+        
+        // Проверяем, что NetData поместится в MTU
+        if (expected_netdata_size > Config::kMaxUdpPayload) {
+            Logger::log("Routing: WARNING - NetData size (", expected_netdata_size, 
+                       " bytes) exceeds MTU limit (", Config::kMaxUdpPayload, " bytes)");
+            Logger::log("Routing: This may cause packet fragmentation. Consider reducing data size or increasing MTU.");
+        }
         
         // Create encoder with optimal validators count
         auto create_result = ec_cpp::create(validators_to_use);
@@ -141,15 +190,6 @@ public:
         Logger::log("Routing: created ", shards.size(), " shards (shard size: ", 
                    (shards.empty() ? 0 : shards[0].size()), " bytes)");
         
-        // Get recovery threshold for the validators we actually used
-        auto threshold_result = ec_cpp::getRecoveryThreshold(validators_to_use);
-        uint32_t recovery_threshold = 0;
-        if (!ec_cpp::resultHasError(threshold_result)) {
-            recovery_threshold = static_cast<uint32_t>(
-                ec_cpp::resultGetValue(std::move(threshold_result))
-            );
-        }
-        
         // Распределяем шарды между узлами по round-robin
         // Если шардов больше узлов, каждый узел может получить несколько шардов
         // Если шардов меньше узлов, шарды распределяются циклически
@@ -170,8 +210,6 @@ public:
             net_data.source_node = source_node;
             net_data.shard_index = static_cast<uint32_t>(shard_idx);  // Индекс шарда в исходном массиве
             net_data.total_shards = actual_total_shards;  // Фактическое количество валидаторов
-            net_data.recovery_threshold = recovery_threshold;
-            net_data.original_size = static_cast<uint32_t>(data.size());
             net_data.shard_data = shards[shard_idx];  // Данные шарда
             
             result.push_back(std::move(net_data));

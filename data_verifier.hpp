@@ -25,6 +25,9 @@ public:
         
         // Create key for grouping shards: (slot, source_node)
         MessageKey key{shard.slot, shard.source_node};
+
+        // Cleanup old recovered message keys to prevent unbounded growth
+        cleanup_old_recovered_messages(shard.slot);
         
         // Check if this message was already recovered - ignore duplicate chunks
         if (recovered_messages_.count(key) > 0) {
@@ -39,8 +42,22 @@ public:
         if (msg.shards.empty()) {
             msg.shards.resize(shard.total_shards);
             msg.total_shards = shard.total_shards;
-            msg.recovery_threshold = shard.recovery_threshold;
-            msg.original_size = shard.original_size;
+            // Вычисляем recovery_threshold из total_shards
+            auto threshold_result = ec_cpp::getRecoveryThreshold(shard.total_shards);
+            if (!ec_cpp::resultHasError(threshold_result)) {
+                msg.recovery_threshold = static_cast<uint32_t>(
+                    ec_cpp::resultGetValue(std::move(threshold_result))
+                );
+            } else {
+                // Fallback: используем формулу из routing.hpp
+                if (shard.total_shards <= 1) {
+                    msg.recovery_threshold = 1;
+                } else {
+                    msg.recovery_threshold = static_cast<uint32_t>(((shard.total_shards - 1) / 3) + 1);
+                }
+            }
+            // Используем размер данных из конфигурации
+            msg.original_size = static_cast<uint32_t>(Config::kDataSize);
         }
         
         // Add shard if not yet received
@@ -102,6 +119,20 @@ private:
             return source_node < other.source_node;
         }
     };
+
+    // Prevent unbounded growth of recovered_messages_.
+    // We only need a recent window to ignore late duplicates/retransmits.
+    void cleanup_old_recovered_messages(uint64_t current_slot) {
+        // Keep last 10 slots (same retention window as in Instance bitfields/gossip state)
+        constexpr uint64_t kKeepSlots = 10;
+        for (auto it = recovered_messages_.begin(); it != recovered_messages_.end(); ) {
+            if (it->slot + kKeepSlots < current_slot) {
+                it = recovered_messages_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
     
     struct PendingMessage {
         std::vector<std::vector<uint8_t>> shards;  // Index = shard_index, empty vector = not received

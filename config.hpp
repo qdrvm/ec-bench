@@ -16,11 +16,20 @@ struct Config {
     // Nodes with indices [R, R+K] generate data
     static constexpr size_t kAdditionalGenerators = 0;
     
-    // Chunk size in bytes
+    // Chunk size in bytes (will be adjusted to fit MTU)
     static constexpr size_t kChunkSize = 1200;
     
     // Generated data size: 256 KB
     static constexpr size_t kDataSize = 256 * 1024;
+    
+    // Network MTU (Maximum Transmission Unit) for Ethernet
+    static constexpr size_t kMTU = 1500;
+    
+    // UDP/IP header overhead (IP: 20 bytes, UDP: 8 bytes)
+    static constexpr size_t kUdpIpOverhead = 28;
+    
+    // Maximum UDP payload size (MTU - IP header - UDP header)
+    static constexpr size_t kMaxUdpPayload = kMTU - kUdpIpOverhead;  // 1472 bytes
     
     // Minimum fraction of chunks for recovery (1/3)
     // data_chunks / total_chunks = 1/3, so total = data * 3

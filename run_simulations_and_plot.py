@@ -820,11 +820,11 @@ def plot_graph(graph_num: int, configs: List[Dict], all_data: Dict[str, List[Tup
     """Строит график для указанного номера"""
     plt.figure(figsize=(12, 8))
     
-    # Отладочная информация для graph_3
-    if graph_num == 3:
-        print(f"  🔍 Отладка graph_3: доступные данные в all_data:")
+    # Отладочная информация для graph_3 и graph_1
+    if graph_num == 3 or graph_num == 1:
+        print(f"  🔍 Отладка graph_{graph_num}: доступные данные в all_data:")
         for config in configs:
-            if config['graph_num'] == 3:
+            if config['graph_num'] == graph_num:
                 name = config['name']
                 if name in all_data:
                     data_len = len(all_data[name]) if all_data[name] else 0
@@ -1085,12 +1085,16 @@ def main():
                 data_points = analyze_logs_for_recovery_percentage(config, use_saved_data=True)
                 if data_points:
                     all_data[config['name']] = data_points
+                    print(f"  ✅ Данные для {config['name']} успешно собраны ({len(data_points)} точек)")
                 else:
                     # Если сохраненных логов нет, пробуем текущие (для обратной совместимости)
-                    print(f"  ⚠️  Сохраненные логи не найдены, используем текущие...")
+                    print(f"  ⚠️  Сохраненные логи не найдены для {config['name']}, используем текущие...")
                     data_points = analyze_logs_for_recovery_percentage(config, use_saved_data=False)
                     if data_points:
                         all_data[config['name']] = data_points
+                        print(f"  ✅ Данные для {config['name']} собраны из текущих логов ({len(data_points)} точек)")
+                    else:
+                        print(f"  ❌ Не удалось собрать данные для {config['name']} - логи отсутствуют или пусты")
         
         # Строим графики
         print()
