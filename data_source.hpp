@@ -10,9 +10,10 @@
 
 class DataSource : public IDataSource {
 public:
-    DataSource(size_t node_index, size_t node_count)
+    DataSource(size_t node_index, size_t node_count, size_t additional_generators = 0)
         : node_index_(node_index)
         , node_count_(node_count)
+        , additional_generators_(additional_generators)
         , stop_flag_(false) {
     }
     
@@ -106,7 +107,7 @@ private:
             current_slot = get_current_slot();
             
             // Check if this node should generate data
-            if (Config::is_generator(node_index_, current_slot, node_count_)) {
+            if (Config::is_generator(node_index_, current_slot, node_count_, additional_generators_)) {
                 Logger::log("Node ", node_index_, ": Generating data for slot ", current_slot);
                 
                 // Generate test data
@@ -129,5 +130,6 @@ private:
     
     size_t node_index_;
     size_t node_count_;
+    size_t additional_generators_;
     std::atomic<bool> stop_flag_;
 };

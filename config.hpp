@@ -49,9 +49,9 @@ struct Config {
     }
     
     // Check if node is generator in given slot
-    static constexpr bool is_generator(size_t node_index, uint64_t slot, size_t node_count) {
+    static bool is_generator(size_t node_index, uint64_t slot, size_t node_count, size_t additional_generators = kAdditionalGenerators) {
         size_t start = calculate_generator_start(slot, node_count);
-        for (size_t i = 0; i <= kAdditionalGenerators; ++i) {
+        for (size_t i = 0; i <= additional_generators; ++i) {
             if ((start + i) % node_count == node_index) {
                 return true;
             }

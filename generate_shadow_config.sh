@@ -13,6 +13,7 @@
 #   --topology TYPE        Topology: switch or atlas (default: switch)
 #   --atlas-path PATH      Path to Atlas GML file (for --topology atlas)
 #   --bitfields            Enable bitfield mode (for EC mode only)
+#   --additional-generators K  Number of additional data generators (K, default: 0)
 #
 # Examples:
 #   ./generate_shadow_config.sh --nodes 1000 --time 200s --mode ec
@@ -32,6 +33,7 @@ TOPOLOGY="switch"
 ATLAS_PATH=""
 BASE_PORT=8080
 USE_BITFIELDS=false
+ADDITIONAL_GENERATORS=""
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -67,6 +69,10 @@ while [[ $# -gt 0 ]]; do
     --bitfields)
       USE_BITFIELDS=true
       shift
+      ;;
+    --additional-generators)
+      ADDITIONAL_GENERATORS="$2"
+      shift 2
       ;;
     --help|-h)
       head -20 "$0" | tail -19
@@ -122,6 +128,9 @@ fi
 echo "  Topology:        $TOPOLOGY"
 if [[ "$TOPOLOGY" == "atlas" ]]; then
   echo "  Atlas GML:        $ATLAS_PATH"
+fi
+if [[ -n "$ADDITIONAL_GENERATORS" ]]; then
+  echo "  Additional generators: $ADDITIONAL_GENERATORS"
 fi
 echo "======================================================"
 
@@ -199,8 +208,16 @@ for i in $(seq 0 $((NODE_COUNT-1))); do
     else
       ARGS="$SCRIPT_DIR/$JSON_FILE $i"
     fi
+    # Add additional-generators if specified
+    if [[ -n "$ADDITIONAL_GENERATORS" ]]; then
+      ARGS="$ARGS --additional-generators $ADDITIONAL_GENERATORS"
+    fi
   else
     ARGS="$SCRIPT_DIR/$JSON_FILE $i --neighbours $NEIGHBOURS --targets $TARGETS"
+    # Add additional-generators if specified (for gossip mode too)
+    if [[ -n "$ADDITIONAL_GENERATORS" ]]; then
+      ARGS="$ARGS --additional-generators $ADDITIONAL_GENERATORS"
+    fi
   fi
   
   cat >> "$YAML_FILE" << YAML_EOF

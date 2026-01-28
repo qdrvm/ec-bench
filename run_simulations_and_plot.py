@@ -327,7 +327,7 @@ def rebuild():
     return True
 
 
-def generate_shadow_config(config: Dict, use_bitfields: bool = False) -> Path:
+def generate_shadow_config(config: Dict, use_bitfields: bool = False, additional_generators: Optional[int] = None) -> Path:
     """Генерирует конфигурацию shadow"""
     print(f"  📋 Генерация конфигурации shadow...")
     
@@ -345,6 +345,10 @@ def generate_shadow_config(config: Dict, use_bitfields: bool = False) -> Path:
         cmd.extend(['--targets', str(config['targets'])])
     elif config['mode'] == 'ec' and use_bitfields:
         cmd.append('--bitfields')
+    
+    # Add additional-generators if specified
+    if additional_generators is not None:
+        cmd.extend(['--additional-generators', str(additional_generators)])
     
     result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(SCRIPT_DIR))
     if result.returncode != 0:
@@ -498,6 +502,8 @@ def analyze_logs_for_recovery_percentage(config: Dict, use_saved_data: bool = Fa
                 for line in f:
                     # Генерация данных
                     # Формат: [946684802.040s] Node X: Generating data for slot Y
+                    # ВАЖНО: В одном слоте может быть несколько генераторов (благодаря additional_generators),
+                    # поэтому мы используем минимальное время генерации для слота.
                     match = re.search(r'\[(\d+)\.(\d+)s\].*Generating data for slot (\d+)', line)
                     if match:
                         seconds = int(match.group(1))
@@ -506,12 +512,32 @@ def analyze_logs_for_recovery_percentage(config: Dict, use_saved_data: bool = Fa
                         millis = int(millis_part[:3].ljust(3, '0')) if len(millis_part) >= 3 else 0
                         slot = int(match.group(3))
                         timestamp_ms = seconds * 1000 + millis
-                        slots_data[slot]['generate_time'] = timestamp_ms
-                        slots_data[slot]['generate_node'] = node_idx
+                        
+                        # Используем минимальное время генерации для слота
+                        # (так как в слоте может быть несколько генераторов)
+                        if slot not in slots_data:
+                            slots_data[slot] = {
+                                'generate_time': None,
+                                'generate_node': None,
+                                'recoveries': {},
+                                'verifications': {}
+                            }
+                        
+                        if slots_data[slot]['generate_time'] is None:
+                            slots_data[slot]['generate_time'] = timestamp_ms
+                            slots_data[slot]['generate_node'] = node_idx
+                        else:
+                            # Сохраняем минимальное время генерации
+                            if timestamp_ms < slots_data[slot]['generate_time']:
+                                slots_data[slot]['generate_time'] = timestamp_ms
+                                slots_data[slot]['generate_node'] = node_idx
                         continue
                     
                     # Восстановление (EC mode)
                     # Формат: [946684802.040s] Node X: Recovery successful for slot Y from node Z (N bytes)
+                    # ВАЖНО: В одном слоте может быть несколько генераторов (благодаря additional_generators),
+                    # поэтому узел может восстановить данные от каждого генератора отдельно.
+                    # Мы используем минимальное время восстановления для каждого узла в слоте.
                     if mode == 'ec':
                         # Ищем строку с "Recovery successful for slot"
                         # Может быть формат: "Recovery successful for slot 946684802" или "Recovery successful for slot 946684802 from node 2"
@@ -523,13 +549,24 @@ def analyze_logs_for_recovery_percentage(config: Dict, use_saved_data: bool = Fa
                             slot = int(match.group(3))
                             timestamp_ms = seconds * 1000 + millis
                             
-                            # Проверяем, не перезаписываем ли мы данные (для отладки)
-                            if slot in slots_data and node_idx in slots_data[slot]['recoveries']:
-                                old_time = slots_data[slot]['recoveries'][node_idx]
-                                if old_time != timestamp_ms:
-                                    print(f"  ⚠️  Предупреждение: узел {node_idx} имеет два разных времени восстановления для слота {slot}: {old_time} и {timestamp_ms}")
+                            # Используем минимальное время восстановления для узла в слоте
+                            # (так как узел может восстановить данные от нескольких генераторов)
+                            if slot not in slots_data:
+                                slots_data[slot] = {
+                                    'generate_time': None,
+                                    'generate_node': None,
+                                    'recoveries': {},
+                                    'verifications': {}
+                                }
                             
-                            slots_data[slot]['recoveries'][node_idx] = timestamp_ms
+                            if node_idx not in slots_data[slot]['recoveries']:
+                                slots_data[slot]['recoveries'][node_idx] = timestamp_ms
+                            else:
+                                # Сохраняем минимальное время восстановления
+                                slots_data[slot]['recoveries'][node_idx] = min(
+                                    slots_data[slot]['recoveries'][node_idx],
+                                    timestamp_ms
+                                )
                     
                     # Верификация (Gossip mode)
                     # Формат: [946684802.040s] Node X: Gossip data verified successfully for slot Y
@@ -751,6 +788,8 @@ def analyze_logs_for_avg_recovery_time(config: Dict, use_saved_data: bool = Fals
             with open(log_file, 'r') as f:
                 for line in f:
                     # Генерация данных
+                    # ВАЖНО: В одном слоте может быть несколько генераторов (благодаря additional_generators),
+                    # поэтому мы используем минимальное время генерации для слота.
                     match = re.search(r'\[(\d+)\.(\d+)s\].*Generating data for slot (\d+)', line)
                     if match:
                         seconds = int(match.group(1))
@@ -758,11 +797,29 @@ def analyze_logs_for_avg_recovery_time(config: Dict, use_saved_data: bool = Fals
                         millis = int(millis_part[:3].ljust(3, '0')) if len(millis_part) >= 3 else 0
                         slot = int(match.group(3))
                         timestamp_ms = seconds * 1000 + millis
-                        slots_data[slot]['generate_time'] = timestamp_ms
-                        slots_data[slot]['generate_node'] = node_idx
+                        
+                        # Используем минимальное время генерации для слота
+                        if slot not in slots_data:
+                            slots_data[slot] = {
+                                'generate_time': None,
+                                'generate_node': None,
+                                'recoveries': {}
+                            }
+                        
+                        if slots_data[slot]['generate_time'] is None:
+                            slots_data[slot]['generate_time'] = timestamp_ms
+                            slots_data[slot]['generate_node'] = node_idx
+                        else:
+                            # Сохраняем минимальное время генерации
+                            if timestamp_ms < slots_data[slot]['generate_time']:
+                                slots_data[slot]['generate_time'] = timestamp_ms
+                                slots_data[slot]['generate_node'] = node_idx
                         continue
                     
                     # Восстановление (EC mode)
+                    # ВАЖНО: В одном слоте может быть несколько генераторов (благодаря additional_generators),
+                    # поэтому узел может восстановить данные от каждого генератора отдельно.
+                    # Мы используем минимальное время восстановления для каждого узла в слоте.
                     match = re.search(r'\[(\d+)\.(\d+)s\].*Recovery successful for slot (\d+)', line)
                     if match:
                         seconds = int(match.group(1))
@@ -770,7 +827,23 @@ def analyze_logs_for_avg_recovery_time(config: Dict, use_saved_data: bool = Fals
                         millis = int(millis_part[:3].ljust(3, '0')) if len(millis_part) >= 3 else 0
                         slot = int(match.group(3))
                         timestamp_ms = seconds * 1000 + millis
-                        slots_data[slot]['recoveries'][node_idx] = timestamp_ms
+                        
+                        # Используем минимальное время восстановления для узла в слоте
+                        if slot not in slots_data:
+                            slots_data[slot] = {
+                                'generate_time': None,
+                                'generate_node': None,
+                                'recoveries': {}
+                            }
+                        
+                        if node_idx not in slots_data[slot]['recoveries']:
+                            slots_data[slot]['recoveries'][node_idx] = timestamp_ms
+                        else:
+                            # Сохраняем минимальное время восстановления
+                            slots_data[slot]['recoveries'][node_idx] = min(
+                                slots_data[slot]['recoveries'][node_idx],
+                                timestamp_ms
+                            )
         except Exception as e:
             print(f"  ⚠️  Ошибка чтения {log_file}: {e}")
             continue
@@ -1011,7 +1084,7 @@ def plot_graph_4(configs: List[Dict], avg_recovery_times: Dict[str, float]):
     plt.close()
 
 
-def main(use_bitfields: bool = False):
+def main(use_bitfields: bool = False, additional_generators: Optional[int] = None):
     print("=" * 70)
     print("  ЗАПУСК СИМУЛЯЦИЙ И ПОСТРОЕНИЕ ГРАФИКОВ")
     if use_bitfields:
@@ -1064,7 +1137,9 @@ def main(use_bitfields: bool = False):
                 continue
             
             # Генерируем конфигурацию shadow
-            yaml_path = generate_shadow_config(config, use_bitfields=use_bitfields)
+            # Используем additional_generators из конфигурации или из параметра функции
+            config_additional_generators = config.get('additional_generators', additional_generators)
+            yaml_path = generate_shadow_config(config, use_bitfields=use_bitfields, additional_generators=config_additional_generators)
             if not yaml_path:
                 print(f"  ❌ Пропуск конфигурации {config['name']} из-за ошибки генерации")
                 continue
@@ -1130,4 +1205,19 @@ def main(use_bitfields: bool = False):
 
 if __name__ == '__main__':
     use_bitfields = '--bitfields' in sys.argv or '--use-bitfields' in sys.argv
-    sys.exit(main(use_bitfields=use_bitfields))
+    
+    # Parse --additional-generators argument
+    additional_generators = None
+    if '--additional-generators' in sys.argv:
+        idx = sys.argv.index('--additional-generators')
+        if idx + 1 < len(sys.argv):
+            try:
+                additional_generators = int(sys.argv[idx + 1])
+            except (ValueError, IndexError):
+                print("❌ Ошибка: --additional-generators требует числовое значение")
+                sys.exit(1)
+        else:
+            print("❌ Ошибка: --additional-generators требует значение")
+            sys.exit(1)
+    
+    sys.exit(main(use_bitfields=use_bitfields, additional_generators=additional_generators))

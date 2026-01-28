@@ -66,7 +66,7 @@ private:
     explicit Instance(const InstanceContext& context) 
         : context_(context)
         , network_(Network::create(context))
-        , data_source_(std::make_unique<DataSource>(context.current_index, context.nodes.size())) {
+        , data_source_(std::make_unique<DataSource>(context.current_index, context.nodes.size(), context.additional_generators)) {
         // Create routing and verifier based on use_bitfields flag
         if (context.use_bitfields) {
             routing_ = std::make_unique<Routing<true>>(context.nodes.size(), Config::kChunkSize, Config::kRecoveryRatio);

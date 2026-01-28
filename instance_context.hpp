@@ -22,5 +22,6 @@ struct InstanceContext {
     NetworkMode mode = NetworkMode::ErasureCoding;
     std::optional<GossipConfig> gossip_config;  // Gossip settings (if mode == Gossip)
     bool use_bitfields = false;  // Enable bitfield mode (new mode from commit e73906dd)
+    size_t additional_generators = 0;  // Number of additional data generators (K)
 };
 
