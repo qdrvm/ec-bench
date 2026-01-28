@@ -9,7 +9,8 @@
 #include <mutex>
 #include <atomic>
 
-class DataVerifier : public IDataVerifier {
+template<bool UseBitfields>
+class DataVerifier : public IDataVerifier<UseBitfields> {
 public:
     DataVerifier(size_t node_index, size_t n_validators) 
         : node_index_(node_index)
@@ -18,7 +19,7 @@ public:
     
     ~DataVerifier() = default;
     
-    bool add_chunk(const NetData& shard) override {
+    bool add_chunk(const NetData<UseBitfields>& shard) override {
         std::lock_guard<std::mutex> lock(mutex_);
         
         stats_.chunks_received++;

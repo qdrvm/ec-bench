@@ -66,9 +66,15 @@ private:
     explicit Instance(const InstanceContext& context) 
         : context_(context)
         , network_(Network::create(context))
-        , data_source_(std::make_unique<DataSource>(context.current_index, context.nodes.size()))
-        , routing_(std::make_unique<Routing>(context.nodes.size(), Config::kChunkSize, Config::kRecoveryRatio))
-        , data_verifier_(std::make_unique<DataVerifier>(context.current_index, context.nodes.size())) {
+        , data_source_(std::make_unique<DataSource>(context.current_index, context.nodes.size())) {
+        // Create routing and verifier based on use_bitfields flag
+        if (context.use_bitfields) {
+            routing_ = std::make_unique<Routing<true>>(context.nodes.size(), Config::kChunkSize, Config::kRecoveryRatio);
+            data_verifier_ = std::make_unique<DataVerifier<true>>(context.current_index, context.nodes.size());
+        } else {
+            routing_ = std::make_unique<Routing<false>>(context.nodes.size(), Config::kChunkSize, Config::kRecoveryRatio);
+            data_verifier_ = std::make_unique<DataVerifier<false>>(context.current_index, context.nodes.size());
+        }
     }
     
     Task run_impl(std::shared_ptr<Instance> /*self*/, std::shared_ptr<std::atomic<bool>> completion_flag) {
@@ -153,16 +159,34 @@ private:
     
     void handle_generated_data_erasure(const GeneratedData& data) {
         // Encode data using Routing
-        auto chunks = routing_->encode_data(
-            data.data,
-            data.slot,
-            static_cast<uint32_t>(context_.current_index)
-        );
+        std::variant<std::vector<NetDataOld>, std::vector<NetDataNew>> chunks_variant;
+        
+        if (context_.use_bitfields) {
+            auto& routing = std::get<std::unique_ptr<IRouting<true>>>(routing_);
+            auto chunks = routing->encode_data(
+                data.data,
+                data.slot,
+                static_cast<uint32_t>(context_.current_index)
+            );
+            chunks_variant = std::move(chunks);
+        } else {
+            auto& routing = std::get<std::unique_ptr<IRouting<false>>>(routing_);
+            auto chunks = routing->encode_data(
+                data.data,
+                data.slot,
+                static_cast<uint32_t>(context_.current_index)
+            );
+            chunks_variant = std::move(chunks);
+        }
+        
+        size_t chunks_size = context_.use_bitfields 
+            ? std::get<std::vector<NetDataNew>>(chunks_variant).size()
+            : std::get<std::vector<NetDataOld>>(chunks_variant).size();
         
         Logger::log("Node ", context_.current_index, 
-                   ": Created ", chunks.size(), " chunks for slot ", data.slot);
+                   ": Created ", chunks_size, " chunks for slot ", data.slot);
         
-        if (chunks.empty()) {
+        if (chunks_size == 0) {
             return;
         }
         
@@ -170,37 +194,61 @@ private:
         // In EC mode, recovery/verification is normally triggered only by received shards.
         // Here we feed a minimal set of our own shards into DataVerifier so it logs
         // "Recovery successful" for the generator as well.
-        {
-            uint32_t total_shards = chunks[0].total_shards;
-            uint32_t threshold = get_recovery_threshold(total_shards);
-            size_t to_feed = std::min<size_t>(threshold, chunks.size());
+        uint32_t total_shards = context_.use_bitfields
+            ? std::get<std::vector<NetDataNew>>(chunks_variant)[0].total_shards
+            : std::get<std::vector<NetDataOld>>(chunks_variant)[0].total_shards;
+        uint32_t threshold = get_recovery_threshold(total_shards);
+        size_t to_feed = std::min<size_t>(threshold, chunks_size);
+        
+        if (context_.use_bitfields) {
+            auto& verifier = std::get<std::unique_ptr<IDataVerifier<true>>>(data_verifier_);
+            auto& chunks = std::get<std::vector<NetDataNew>>(chunks_variant);
             for (size_t i = 0; i < to_feed; ++i) {
-                data_verifier_->add_chunk(chunks[i]);
+                verifier->add_chunk(chunks[i]);
+            }
+        } else {
+            auto& verifier = std::get<std::unique_ptr<IDataVerifier<false>>>(data_verifier_);
+            auto& chunks = std::get<std::vector<NetDataOld>>(chunks_variant);
+            for (size_t i = 0; i < to_feed; ++i) {
+                verifier->add_chunk(chunks[i]);
             }
         }
 
-        // Create bitfield indicating which chunks we have
-        // We have all chunks that we generated
-        uint32_t total_shards = chunks[0].total_shards;
+        // Create bitfield indicating which chunks we have (only if bitfield mode is enabled)
         Bitfield our_bitfield(total_shards);
-        for (size_t i = 0; i < chunks.size(); ++i) {
-            our_bitfield.set(chunks[i].shard_index);
+        if (context_.use_bitfields) {
+            auto& chunks = std::get<std::vector<NetDataNew>>(chunks_variant);
+            for (size_t i = 0; i < chunks.size(); ++i) {
+                our_bitfield.set(chunks[i].shard_index);
+            }
+        } else {
+            auto& chunks = std::get<std::vector<NetDataOld>>(chunks_variant);
+            for (size_t i = 0; i < chunks.size(); ++i) {
+                our_bitfield.set(chunks[i].shard_index);
+            }
         }
         
         // Send chunks in round-robin, starting from next index
-        for (size_t i = 0; i < chunks.size(); ++i) {
+        for (size_t i = 0; i < chunks_size; ++i) {
             size_t target_node = Config::calculate_target_node(
                 i, 
                 context_.current_index, 
                 context_.nodes.size()
             );
             
-            // Set bitfield in NetData to indicate which chunks we have
-            chunks[i].available_chunks = our_bitfield;
+            NetworkMessage message;
+            if (context_.use_bitfields) {
+                auto& chunks = std::get<std::vector<NetDataNew>>(chunks_variant);
+                // Set bitfield in NetData to indicate which chunks we have
+                chunks[i].available_chunks = our_bitfield;
+                message = chunks[i];
+            } else {
+                auto& chunks = std::get<std::vector<NetDataOld>>(chunks_variant);
+                message = chunks[i];
+            }
             
             // Serialize via NetworkMessageCodec
-            NetworkMessage message = chunks[i];
-            auto serialized = NetworkMessageCodec::serialize(message);
+            auto serialized = NetworkMessageCodec::serialize(message, context_.use_bitfields);
             
             if (!network_->write(target_node, serialized)) {
                 Logger::log("Node ", context_.current_index, 
@@ -273,22 +321,31 @@ private:
         // Process depending on type
         std::visit([this, &read_result](auto&& msg) {
             using T = std::decay_t<decltype(msg)>;
-            if constexpr (std::is_same_v<T, NetData>) {
-                handle_erasure_data(read_result, msg);
+            if constexpr (std::is_same_v<T, NetDataOld>) {
+                handle_erasure_data_impl<false>(read_result, msg);
+            } else if constexpr (std::is_same_v<T, NetDataNew>) {
+                handle_erasure_data_impl<true>(read_result, msg);
             } else if constexpr (std::is_same_v<T, GossipData>) {
                 handle_gossip_data(read_result, msg);
             }
         }, *message_opt);
     }
     
-    void handle_erasure_data(const NetworkReadResult& read_result, const NetData& net_data) {
+    template<bool UseBitfields>
+    void handle_erasure_data_impl(const NetworkReadResult& read_result, const NetData<UseBitfields>& net_data) {
         Logger::log("Node ", context_.current_index, 
                    ": Received shard ", net_data.shard_index, 
                    " for slot ", net_data.slot, 
                    " from source node ", net_data.source_node);
         
         // Pass to DataVerifier
-        data_verifier_->add_chunk(net_data);
+        if constexpr (UseBitfields) {
+            auto& verifier = std::get<std::unique_ptr<IDataVerifier<true>>>(data_verifier_);
+            verifier->add_chunk(net_data);
+        } else {
+            auto& verifier = std::get<std::unique_ptr<IDataVerifier<false>>>(data_verifier_);
+            verifier->add_chunk(net_data);
+        }
         
         if (!read_result.sender_index) {
             return;  // Can't process without sender index
@@ -302,117 +359,160 @@ private:
             return;
         }
         
-        // Get recovery threshold
-        uint32_t recovery_threshold = get_recovery_threshold(net_data.total_shards);
-        
-        // Merge bitfield from received NetData for this (slot, source_node, sender_node)
-        BitfieldKey key{net_data.slot, net_data.source_node, sender_node};
-        
-        {
-            std::lock_guard<std::mutex> lock(bitfield_mutex_);
+        // In old mode (without bitfields), forward to all nodes except sender and ourselves
+        // In new mode (with bitfields), use bitfield-based forwarding logic
+        if constexpr (!UseBitfields) {
+            // Old mode: simple forwarding to all nodes (except sender and ourselves)
+            NetDataOld forward_data = net_data;
             
-            // First check if peer already has sufficient chunks (from previous tracking)
-            if (peers_with_sufficient_chunks_.count(key) > 0) {
-                // Peer already has enough chunks, skip tracking
-            } else {
-                // Initialize bitfield if needed
-                if (peer_bitfields_.find(key) == peer_bitfields_.end()) {
-                    peer_bitfields_[key] = Bitfield(net_data.total_shards);
+            NetworkMessage forward_message = forward_data;
+            auto forward_serialized = NetworkMessageCodec::serialize(forward_message, false);
+            
+            for (size_t i = 0; i < context_.nodes.size(); ++i) {
+                if (i == context_.current_index || i == sender_node) {
+                    continue;  // Don't send to ourselves or sender
                 }
                 
-                // Merge bitfield from NetData
-                peer_bitfields_[key].merge(net_data.available_chunks);
-                
-                // Check if this peer has enough chunks for recovery
-                if (peer_bitfields_[key].count() >= recovery_threshold) {
-                    // Peer has enough chunks, mark as sufficient and stop tracking
-                    peers_with_sufficient_chunks_.insert(key);
-                    peer_bitfields_.erase(key);
-                }
-            }
-        }
-        
-        // Get or create our own bitfield for this (slot, source_node)
-        Bitfield our_bitfield(net_data.total_shards);
-        {
-            std::lock_guard<std::mutex> lock(own_bitfield_mutex_);
-            OwnBitfieldKey own_key{net_data.slot, net_data.source_node};
-            
-            if (own_bitfields_.find(own_key) == own_bitfields_.end()) {
-                own_bitfields_[own_key] = Bitfield(net_data.total_shards);
-            }
-            
-            // Add the chunk we just received
-            own_bitfields_[own_key].set(net_data.shard_index);
-            
-            // Use our stored bitfield
-            our_bitfield = own_bitfields_[own_key];
-        }
-        
-        // Create new NetData with our bitfield
-        NetData forward_data = net_data;
-        forward_data.available_chunks = our_bitfield;
-        
-        // Serialize with our bitfield
-        NetworkMessage forward_message = forward_data;
-        auto forward_serialized = NetworkMessageCodec::serialize(forward_message);
-        
-        // Forward only to nodes that:
-        // 1. Don't have this chunk in their bitfield (according to what we know)
-        // 2. Don't have enough chunks for recovery (according to what we know)
-        for (size_t i = 0; i < context_.nodes.size(); ++i) {
-            if (i == context_.current_index || i == sender_node) {
-                continue;  // Don't send to ourselves or sender
-            }
-            
-            bool should_send = false;
-            BitfieldKey peer_key{net_data.slot, net_data.source_node, i};
-            
-            {
-                std::lock_guard<std::mutex> lock(bitfield_mutex_);
-                
-                // First check if peer already has sufficient chunks
-                if (peers_with_sufficient_chunks_.count(peer_key) > 0) {
-                    // Peer already has enough chunks, don't send
-                    should_send = false;
-                } else {
-                    // Check current bitfield state
-                    auto it = peer_bitfields_.find(peer_key);
-                    if (it == peer_bitfields_.end()) {
-                        // We don't know about this peer's bitfield, send to be safe
-                        should_send = true;
-                    } else {
-                        const Bitfield& peer_bf = it->second;
-                        
-                        // Check if peer doesn't have this chunk
-                        if (!peer_bf.check(net_data.shard_index)) {
-                            // Check if peer doesn't have enough chunks for recovery
-                            if (peer_bf.count() < recovery_threshold) {
-                                should_send = true;
-                            }
-                        }
-                    }
-                }
-            }
-            
-            if (should_send) {
                 Logger::log("Node ", context_.current_index, 
                            ": Forwarding shard ", net_data.shard_index, 
-                           " to node ", i, " (they need it)");
+                           " to node ", i, " (old mode)");
                 
                 if (!network_->write(i, forward_serialized)) {
                     Logger::log("Node ", context_.current_index, 
                                ": Failed to forward chunk to node ", i);
                 }
-            } else {
-                Logger::log("Node ", context_.current_index, 
-                           ": Skipping forward to node ", i, 
-                           " (they already have chunk or enough chunks)");
             }
+        } else {
+            // New mode: bitfield-based forwarding (only if UseBitfields matches context)
+            if (!context_.use_bitfields) {
+                // Received new format but we're in old mode - convert and forward
+                NetDataOld forward_data = convert_netdata<true, false>(net_data);
+                NetworkMessage forward_message = forward_data;
+                auto forward_serialized = NetworkMessageCodec::serialize(forward_message, false);
+                
+                for (size_t i = 0; i < context_.nodes.size(); ++i) {
+                    if (i == context_.current_index || i == sender_node) {
+                        continue;
+                    }
+                    network_->write(i, forward_serialized);
+                }
+                return;
+            }
+            
+            // New mode: bitfield-based forwarding
+            // New mode: bitfield-based forwarding
+            // Get recovery threshold
+            uint32_t recovery_threshold = get_recovery_threshold(net_data.total_shards);
+            
+            // Merge bitfield from received NetData for this (slot, source_node, sender_node)
+            BitfieldKey key{net_data.slot, net_data.source_node, sender_node};
+            
+            {
+                std::lock_guard<std::mutex> lock(bitfield_mutex_);
+                
+                // First check if peer already has sufficient chunks (from previous tracking)
+                if (peers_with_sufficient_chunks_.count(key) > 0) {
+                    // Peer already has enough chunks, skip tracking
+                } else {
+                    // Initialize bitfield if needed
+                    if (peer_bitfields_.find(key) == peer_bitfields_.end()) {
+                        peer_bitfields_[key] = Bitfield(net_data.total_shards);
+                    }
+                    
+                    // Merge bitfield from NetData
+                    peer_bitfields_[key].merge(net_data.available_chunks);
+                    
+                    // Check if this peer has enough chunks for recovery
+                    if (peer_bitfields_[key].count() >= recovery_threshold) {
+                        // Peer has enough chunks, mark as sufficient and stop tracking
+                        peers_with_sufficient_chunks_.insert(key);
+                        peer_bitfields_.erase(key);
+                    }
+                }
+            }
+            
+            // Get or create our own bitfield for this (slot, source_node)
+            Bitfield our_bitfield(net_data.total_shards);
+            {
+                std::lock_guard<std::mutex> lock(own_bitfield_mutex_);
+                OwnBitfieldKey own_key{net_data.slot, net_data.source_node};
+                
+                if (own_bitfields_.find(own_key) == own_bitfields_.end()) {
+                    own_bitfields_[own_key] = Bitfield(net_data.total_shards);
+                }
+                
+                // Add the chunk we just received
+                own_bitfields_[own_key].set(net_data.shard_index);
+                
+                // Use our stored bitfield
+                our_bitfield = own_bitfields_[own_key];
+            }
+            
+            // Create new NetData with our bitfield
+            NetDataNew forward_data = net_data;
+            forward_data.available_chunks = our_bitfield;
+            
+            // Serialize with our bitfield
+            NetworkMessage forward_message = forward_data;
+            auto forward_serialized = NetworkMessageCodec::serialize(forward_message, true);
+            
+            // Forward only to nodes that:
+            // 1. Don't have this chunk in their bitfield (according to what we know)
+            // 2. Don't have enough chunks for recovery (according to what we know)
+            for (size_t i = 0; i < context_.nodes.size(); ++i) {
+                if (i == context_.current_index || i == sender_node) {
+                    continue;  // Don't send to ourselves or sender
+                }
+                
+                bool should_send = false;
+                BitfieldKey peer_key{net_data.slot, net_data.source_node, i};
+                
+                {
+                    std::lock_guard<std::mutex> lock(bitfield_mutex_);
+                    
+                    // First check if peer already has sufficient chunks
+                    if (peers_with_sufficient_chunks_.count(peer_key) > 0) {
+                        // Peer already has enough chunks, don't send
+                        should_send = false;
+                    } else {
+                        // Check current bitfield state
+                        auto it = peer_bitfields_.find(peer_key);
+                        if (it == peer_bitfields_.end()) {
+                            // We don't know about this peer's bitfield, send to be safe
+                            should_send = true;
+                        } else {
+                            const Bitfield& peer_bf = it->second;
+                            
+                            // Check if peer doesn't have this chunk
+                            if (!peer_bf.check(net_data.shard_index)) {
+                                // Check if peer doesn't have enough chunks for recovery
+                                if (peer_bf.count() < recovery_threshold) {
+                                    should_send = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                
+                if (should_send) {
+                    Logger::log("Node ", context_.current_index, 
+                               ": Forwarding shard ", net_data.shard_index, 
+                               " to node ", i, " (they need it)");
+                    
+                    if (!network_->write(i, forward_serialized)) {
+                        Logger::log("Node ", context_.current_index, 
+                                   ": Failed to forward chunk to node ", i);
+                    }
+                } else {
+                    Logger::log("Node ", context_.current_index, 
+                               ": Skipping forward to node ", i, 
+                               " (they already have chunk or enough chunks)");
+                }
+            }
+            
+            // Cleanup old bitfields
+            cleanup_old_bitfields(net_data.slot);
         }
-        
-        // Cleanup old bitfields
-        cleanup_old_bitfields(net_data.slot);
     }
     
     void handle_gossip_data(const NetworkReadResult& read_result, const GossipData& gossip_data) {
@@ -665,7 +765,7 @@ private:
     InstanceContext context_;
     std::shared_ptr<INetwork> network_;
     std::unique_ptr<IDataSource> data_source_;
-    std::unique_ptr<IRouting> routing_;
-    std::unique_ptr<IDataVerifier> data_verifier_;
+    std::variant<std::unique_ptr<IRouting<true>>, std::unique_ptr<IRouting<false>>> routing_;
+    std::variant<std::unique_ptr<IDataVerifier<true>>, std::unique_ptr<IDataVerifier<false>>> data_verifier_;
     std::shared_ptr<std::atomic<bool>> completion_flag_;
 };

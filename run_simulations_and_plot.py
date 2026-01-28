@@ -44,9 +44,9 @@ except ImportError:
 
 # Цвета для графиков
 COLORS = {
-    'gossip_1000_50_8': 'red',
-    'gossip_1000_10_5': 'blue',
-    'ec_1000': 'orange',
+    'gossip_500_50_8': 'red',
+    'gossip_500_10_5': 'blue',
+    'ec_500': 'orange',
     'ec_200_1200': 'orange',
     'ec_200_4kb': 'red',
     'ec_200_8kb': 'blue',
@@ -56,79 +56,79 @@ COLORS = {
 CONFIGURATIONS = [
     # График 1: 60 Кб, chunk 1200 байт, atlas
     {
-        'name': 'gossip_1000_50_8_60kb',
+        'name': 'gossip_500_50_8_60kb',
         'data_size_kb': 60,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 500,
         'mode': 'gossip',
         'neighbours': 50,
         'targets': 8,
         'topology': 'atlas',
         'graph_num': 1,
         'color': 'red',
-        'label': 'Gossip 1000 узлов neighbours=50 targets=8'
+        'label': 'Gossip 500 узлов neighbours=50 targets=8'
     },
     {
-        'name': 'gossip_1000_10_5_60kb',
+        'name': 'gossip_500_10_5_60kb',
         'data_size_kb': 60,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 500,
         'mode': 'gossip',
         'neighbours': 10,
         'targets': 5,
         'topology': 'atlas',
         'graph_num': 1,
         'color': 'blue',
-        'label': 'Gossip 1000 узлов neighbours=10 targets=5'
+        'label': 'Gossip 500 узлов neighbours=10 targets=5'
     },
     {
-        'name': 'ec_1000_60kb',
+        'name': 'ec_500_60kb',
         'data_size_kb': 60,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 500,
         'mode': 'ec',
         'topology': 'atlas',
         'graph_num': 1,
         'color': 'orange',
-        'label': 'Erasure Coding 1000 узлов'
+        'label': 'Erasure Coding 500 узлов'
     },
     # График 2: 16 Кб, chunk 1200 байт, atlas
     {
-        'name': 'gossip_1000_50_8_16kb',
+        'name': 'gossip_500_50_8_16kb',
         'data_size_kb': 16,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 500,
         'mode': 'gossip',
         'neighbours': 50,
         'targets': 8,
         'topology': 'atlas',
         'graph_num': 2,
         'color': 'red',
-        'label': 'Gossip 1000 узлов neighbours=50 targets=8'
+        'label': 'Gossip 500 узлов neighbours=50 targets=8'
     },
     {
-        'name': 'gossip_1000_10_5_16kb',
+        'name': 'gossip_500_10_5_16kb',
         'data_size_kb': 16,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 500,
         'mode': 'gossip',
         'neighbours': 10,
         'targets': 5,
         'topology': 'atlas',
         'graph_num': 2,
         'color': 'blue',
-        'label': 'Gossip 1000 узлов neighbours=10 targets=5'
+        'label': 'Gossip 500 узлов neighbours=10 targets=5'
     },
     {
-        'name': 'ec_1000_16kb',
+        'name': 'ec_500_16kb',
         'data_size_kb': 16,
         'chunk_size': 1200,
-        'nodes': 1000,
+        'nodes': 500,
         'mode': 'ec',
         'topology': 'atlas',
         'graph_num': 2,
         'color': 'orange',
-        'label': 'Erasure Coding 1000 узлов'
+        'label': 'Erasure Coding 500 узлов'
     },
     # График 3: 256 Кб, разные размеры чанков, atlas
     # Теперь chunk_size влияет на размер шардов через подбор оптимального количества валидаторов
@@ -327,7 +327,7 @@ def rebuild():
     return True
 
 
-def generate_shadow_config(config: Dict) -> Path:
+def generate_shadow_config(config: Dict, use_bitfields: bool = False) -> Path:
     """Генерирует конфигурацию shadow"""
     print(f"  📋 Генерация конфигурации shadow...")
     
@@ -343,6 +343,8 @@ def generate_shadow_config(config: Dict) -> Path:
     if config['mode'] == 'gossip':
         cmd.extend(['--neighbours', str(config['neighbours'])])
         cmd.extend(['--targets', str(config['targets'])])
+    elif config['mode'] == 'ec' and use_bitfields:
+        cmd.append('--bitfields')
     
     result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(SCRIPT_DIR))
     if result.returncode != 0:
@@ -1009,9 +1011,13 @@ def plot_graph_4(configs: List[Dict], avg_recovery_times: Dict[str, float]):
     plt.close()
 
 
-def main():
+def main(use_bitfields: bool = False):
     print("=" * 70)
     print("  ЗАПУСК СИМУЛЯЦИЙ И ПОСТРОЕНИЕ ГРАФИКОВ")
+    if use_bitfields:
+        print("  РЕЖИМ: С БИТФИЛДАМИ")
+    else:
+        print("  РЕЖИМ: БЕЗ БИТФИЛДОВ (старый режим)")
     print("=" * 70)
     print()
     
@@ -1058,7 +1064,7 @@ def main():
                 continue
             
             # Генерируем конфигурацию shadow
-            yaml_path = generate_shadow_config(config)
+            yaml_path = generate_shadow_config(config, use_bitfields=use_bitfields)
             if not yaml_path:
                 print(f"  ❌ Пропуск конфигурации {config['name']} из-за ошибки генерации")
                 continue
@@ -1123,4 +1129,5 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    use_bitfields = '--bitfields' in sys.argv or '--use-bitfields' in sys.argv
+    sys.exit(main(use_bitfields=use_bitfields))

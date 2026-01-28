@@ -21,5 +21,6 @@ struct InstanceContext {
     size_t current_index;
     NetworkMode mode = NetworkMode::ErasureCoding;
     std::optional<GossipConfig> gossip_config;  // Gossip settings (if mode == Gossip)
+    bool use_bitfields = false;  // Enable bitfield mode (new mode from commit e73906dd)
 };
 

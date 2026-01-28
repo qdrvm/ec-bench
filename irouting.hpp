@@ -5,6 +5,8 @@
 #include <cstdint>
 
 // Интерфейс для Routing компонента
+// Template parameter UseBitfields controls NetData type
+template<bool UseBitfields>
 class IRouting {
 public:
     virtual ~IRouting() = default;
@@ -14,7 +16,7 @@ public:
     // slot - номер слота
     // source_node - индекс узла-источника
     // Возвращает список NetData структур с чанками
-    virtual std::vector<NetData> encode_data(
+    virtual std::vector<NetData<UseBitfields>> encode_data(
         const std::vector<uint8_t>& data,
         uint64_t slot,
         uint32_t source_node

@@ -12,13 +12,15 @@ struct VerifierStats {
 };
 
 // Интерфейс для DataVerifier компонента
+// Template parameter UseBitfields controls NetData type
+template<bool UseBitfields>
 class IDataVerifier {
 public:
     virtual ~IDataVerifier() = default;
     
     // Добавить полученный чанк
     // Возвращает true если после добавления этого чанка сообщение было восстановлено
-    virtual bool add_chunk(const NetData& chunk) = 0;
+    virtual bool add_chunk(const NetData<UseBitfields>& chunk) = 0;
     
     // Получить текущую статистику
     virtual VerifierStats get_stats() const = 0;

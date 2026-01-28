@@ -120,7 +120,8 @@ namespace {
     }
 }
 
-class Routing : public IRouting {
+template<bool UseBitfields>
+class Routing : public IRouting<UseBitfields> {
 public:
     Routing(size_t n_validators = 0, size_t chunk_size = Config::kChunkSize, size_t recovery_ratio = Config::kRecoveryRatio)
         : n_validators_(n_validators)
@@ -128,7 +129,7 @@ public:
         , recovery_ratio_(recovery_ratio) {
     }
     
-    std::vector<NetData> encode_data(
+    std::vector<NetData<UseBitfields>> encode_data(
         const std::vector<uint8_t>& data,
         uint64_t slot,
         uint32_t source_node
@@ -201,16 +202,20 @@ public:
         
         // Создаем NetData структуры для всех шардов
         // Каждый шард отправляется узлу по round-robin: шард i отправляется узлу (i % n_validators_)
-        std::vector<NetData> result;
+        std::vector<NetData<UseBitfields>> result;
         result.reserve(shards.size());
         
         for (size_t shard_idx = 0; shard_idx < shards.size(); ++shard_idx) {
-            NetData net_data;
+            NetData<UseBitfields> net_data;
             net_data.slot = slot;
             net_data.source_node = source_node;
             net_data.shard_index = static_cast<uint32_t>(shard_idx);  // Индекс шарда в исходном массиве
             net_data.total_shards = actual_total_shards;  // Фактическое количество валидаторов
             net_data.shard_data = shards[shard_idx];  // Данные шарда
+            if constexpr (UseBitfields) {
+                // Initialize empty bitfield
+                net_data.available_chunks = Bitfield(actual_total_shards);
+            }
             
             result.push_back(std::move(net_data));
         }

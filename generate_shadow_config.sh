@@ -12,6 +12,7 @@
 #   --targets N            Number of targets for gossip (default: 5)
 #   --topology TYPE        Topology: switch or atlas (default: switch)
 #   --atlas-path PATH      Path to Atlas GML file (for --topology atlas)
+#   --bitfields            Enable bitfield mode (for EC mode only)
 #
 # Examples:
 #   ./generate_shadow_config.sh --nodes 1000 --time 200s --mode ec
@@ -30,6 +31,7 @@ TARGETS=5
 TOPOLOGY="switch"
 ATLAS_PATH=""
 BASE_PORT=8080
+USE_BITFIELDS=false
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -61,6 +63,10 @@ while [[ $# -gt 0 ]]; do
     --atlas-path)
       ATLAS_PATH="$2"
       shift 2
+      ;;
+    --bitfields)
+      USE_BITFIELDS=true
+      shift
       ;;
     --help|-h)
       head -20 "$0" | tail -19
@@ -188,7 +194,11 @@ for i in $(seq 0 $((NODE_COUNT-1))); do
   
   # Determine launch arguments
   if [[ "$MODE" == "ec" ]]; then
-    ARGS="$SCRIPT_DIR/$JSON_FILE $i"
+    if [[ "$USE_BITFIELDS" == "true" ]]; then
+      ARGS="$SCRIPT_DIR/$JSON_FILE $i --bitfields"
+    else
+      ARGS="$SCRIPT_DIR/$JSON_FILE $i"
+    fi
   else
     ARGS="$SCRIPT_DIR/$JSON_FILE $i --neighbours $NEIGHBOURS --targets $TARGETS"
   fi

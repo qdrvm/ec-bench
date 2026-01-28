@@ -24,6 +24,7 @@ struct CommandLineArgs {
     std::optional<size_t> node_index;
     std::optional<size_t> neighbours;
     std::optional<size_t> targets;
+    bool use_bitfields = false;  // Enable bitfield mode (new mode)
 };
 
 // Global flag for graceful shutdown
@@ -74,6 +75,7 @@ void print_usage(const char* program_name) {
     std::cerr << "  <node_index>       Index of this node (simulates entire network if not provided)" << std::endl;
     std::cerr << "  --neighbours N     Enable gossip mode with N neighbours (N > 0)" << std::endl;
     std::cerr << "  --targets M        Number of targets to send data (M < N, required with --neighbours)" << std::endl;
+    std::cerr << "  --bitfields        Enable bitfield mode (new mode, default: disabled - old mode)" << std::endl;
     std::cerr << std::endl;
     std::cerr << "Examples:" << std::endl;
     std::cerr << "  " << program_name << " config.json                    # Simulate all nodes with erasure coding" << std::endl;
@@ -114,6 +116,8 @@ std::optional<CommandLineArgs> parse_arguments(int argc, char* argv[]) {
                 std::cerr << "Error: Invalid value for --targets" << std::endl;
                 return std::nullopt;
             }
+        } else if (arg == "--bitfields" || arg == "--use-bitfields") {
+            args.use_bitfields = true;
         } else if (arg[0] != '-') {
             // Positional argument - node index
             if (!args.node_index) {
@@ -153,11 +157,13 @@ InstanceContext create_context(
     const std::vector<Node>& nodes, 
     size_t index,
     const std::optional<size_t>& neighbours,
-    const std::optional<size_t>& targets
+    const std::optional<size_t>& targets,
+    bool use_bitfields = false
 ) {
     InstanceContext context;
     context.nodes = nodes;
     context.current_index = index;
+    context.use_bitfields = use_bitfields;
     
     if (neighbours && *neighbours != 0 && targets) {
         context.mode = NetworkMode::Gossip;
@@ -168,6 +174,12 @@ InstanceContext create_context(
         context.mode = NetworkMode::ErasureCoding;
     }
     
+    if (use_bitfields) {
+        Logger::log("Node ", index, ": Bitfield mode enabled");
+    } else {
+        Logger::log("Node ", index, ": Old mode (without bitfields)");
+    }
+    
     return context;
 }
 
@@ -175,7 +187,8 @@ InstanceContext create_context(
 void run_simulation_mode(
     const std::vector<Node>& nodes,
     const std::optional<size_t>& neighbours = std::nullopt,
-    const std::optional<size_t>& targets = std::nullopt
+    const std::optional<size_t>& targets = std::nullopt,
+    bool use_bitfields = false
 ) {
     if (neighbours && *neighbours != 0) {
         Logger::log("Starting simulation mode with ", nodes.size(), " nodes in GOSSIP mode");
@@ -189,7 +202,7 @@ void run_simulation_mode(
     instances.reserve(nodes.size());
     
     for (size_t i = 0; i < nodes.size(); ++i) {
-        auto context = create_context(nodes, i, neighbours, targets);
+        auto context = create_context(nodes, i, neighbours, targets, use_bitfields);
         
         auto result = Instance::create(context);
         
@@ -252,7 +265,8 @@ void run_single_node_mode(
     const std::vector<Node>& nodes, 
     size_t node_index,
     const std::optional<size_t>& neighbours = std::nullopt,
-    const std::optional<size_t>& targets = std::nullopt
+    const std::optional<size_t>& targets = std::nullopt,
+    bool use_bitfields = false
 ) {
     Logger::log("Starting single node mode, index=", node_index);
     
@@ -261,7 +275,7 @@ void run_single_node_mode(
         return;
     }
     
-    auto context = create_context(nodes, node_index, neighbours, targets);
+    auto context = create_context(nodes, node_index, neighbours, targets, use_bitfields);
     
     auto result = Instance::create(context);
     
@@ -332,10 +346,10 @@ int main(int argc, char* argv[]) {
         
         if (args.node_index) {
             // Single node mode
-            run_single_node_mode(nodes, *args.node_index, args.neighbours, args.targets);
+            run_single_node_mode(nodes, *args.node_index, args.neighbours, args.targets, args.use_bitfields);
         } else {
             // Simulation mode
-            run_simulation_mode(nodes, args.neighbours, args.targets);
+            run_simulation_mode(nodes, args.neighbours, args.targets, args.use_bitfields);
         }
         
     } catch (const std::exception& e) {

@@ -195,16 +195,16 @@ TEST(ec_cpp_recovery_threshold) {
 // =============== NetData Serialization Tests ===============
 
 TEST(netdata_serialization) {
-    NetData original;
+    NetDataNew original;
     original.slot = 12345678901234ULL;
     original.source_node = 42;
     original.shard_index = 7;
     original.total_shards = 10;
     original.shard_data = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 100, 200, 255};
     
-    // Serialize via NetworkMessageCodec
+    // Serialize via NetworkMessageCodec (with bitfields by default)
     NetworkMessage message = original;
-    auto serialized = NetworkMessageCodec::serialize(message);
+    auto serialized = NetworkMessageCodec::serialize(message, true);
     
     // Check message type
     auto msg_type = NetworkMessageCodec::get_message_type(serialized);
@@ -215,10 +215,10 @@ TEST(netdata_serialization) {
     auto deserialized_msg = NetworkMessageCodec::deserialize(serialized);
     ASSERT_TRUE(deserialized_msg.has_value());
     
-    // Check that it's NetData
-    ASSERT_TRUE(std::holds_alternative<NetData>(*deserialized_msg));
+    // Check that it's NetDataNew
+    ASSERT_TRUE(std::holds_alternative<NetDataNew>(*deserialized_msg));
     
-    const NetData& deserialized = std::get<NetData>(*deserialized_msg);
+    const NetDataNew& deserialized = std::get<NetDataNew>(*deserialized_msg);
     ASSERT_EQ(deserialized.slot, original.slot);
     ASSERT_EQ(deserialized.source_node, original.source_node);
     ASSERT_EQ(deserialized.shard_index, original.shard_index);
@@ -226,11 +226,164 @@ TEST(netdata_serialization) {
     ASSERT_TRUE(deserialized.shard_data == original.shard_data);
 }
 
+TEST(netdata_serialization_old_mode) {
+    // Test old mode (without bitfields) - format from before commit e73906dd
+    NetDataOld original;
+    original.slot = 12345678901234ULL;
+    original.source_node = 42;
+    original.shard_index = 7;
+    original.total_shards = 10;
+    original.shard_data = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 100, 200, 255};
+    
+    // Serialize in old mode (without bitfields)
+    NetworkMessage message = original;
+    auto serialized = NetworkMessageCodec::serialize(message, false);
+    
+    // Check message type
+    auto msg_type = NetworkMessageCodec::get_message_type(serialized);
+    ASSERT_TRUE(msg_type.has_value());
+    ASSERT_TRUE(*msg_type == MessageType::ErasureCoded);
+    
+    // Deserialize (should work with both old and new format)
+    auto deserialized_msg = NetworkMessageCodec::deserialize(serialized);
+    ASSERT_TRUE(deserialized_msg.has_value());
+    
+    // Check that it's NetDataOld
+    ASSERT_TRUE(std::holds_alternative<NetDataOld>(*deserialized_msg));
+    
+    const NetDataOld& deserialized = std::get<NetDataOld>(*deserialized_msg);
+    ASSERT_EQ(deserialized.slot, original.slot);
+    ASSERT_EQ(deserialized.source_node, original.source_node);
+    ASSERT_EQ(deserialized.shard_index, original.shard_index);
+    ASSERT_EQ(deserialized.total_shards, original.total_shards);
+    ASSERT_TRUE(deserialized.shard_data == original.shard_data);
+}
+
+TEST(netdata_serialization_new_mode) {
+    // Test new mode (with bitfields) - format from commit e73906dd
+    NetDataNew original;
+    original.slot = 12345678901234ULL;
+    original.source_node = 42;
+    original.shard_index = 7;
+    original.total_shards = 10;
+    original.shard_data = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 100, 200, 255};
+    original.available_chunks = Bitfield(10);
+    original.available_chunks.set(0);
+    original.available_chunks.set(3);
+    original.available_chunks.set(7);
+    
+    // Serialize in new mode (with bitfields)
+    NetworkMessage message = original;
+    auto serialized = NetworkMessageCodec::serialize(message, true);
+    
+    // Check message type
+    auto msg_type = NetworkMessageCodec::get_message_type(serialized);
+    ASSERT_TRUE(msg_type.has_value());
+    ASSERT_TRUE(*msg_type == MessageType::ErasureCoded);
+    
+    // Deserialize
+    auto deserialized_msg = NetworkMessageCodec::deserialize(serialized);
+    ASSERT_TRUE(deserialized_msg.has_value());
+    
+    // Check that it's NetDataNew
+    ASSERT_TRUE(std::holds_alternative<NetDataNew>(*deserialized_msg));
+    
+    const NetDataNew& deserialized = std::get<NetDataNew>(*deserialized_msg);
+    ASSERT_EQ(deserialized.slot, original.slot);
+    ASSERT_EQ(deserialized.source_node, original.source_node);
+    ASSERT_EQ(deserialized.shard_index, original.shard_index);
+    ASSERT_EQ(deserialized.total_shards, original.total_shards);
+    ASSERT_TRUE(deserialized.shard_data == original.shard_data);
+    
+    // Check bitfield
+    ASSERT_EQ(deserialized.available_chunks.size(), original.available_chunks.size());
+    ASSERT_EQ(deserialized.available_chunks.count(), original.available_chunks.count());
+    ASSERT_TRUE(deserialized.available_chunks.check(0));
+    ASSERT_TRUE(deserialized.available_chunks.check(3));
+    ASSERT_TRUE(deserialized.available_chunks.check(7));
+    ASSERT_TRUE(!deserialized.available_chunks.check(1));
+}
+
+TEST(netdata_compatibility_old_to_new) {
+    // Test: old format should be deserializable in new mode (backward compatibility)
+    NetDataOld original;
+    original.slot = 12345678901234ULL;
+    original.source_node = 42;
+    original.shard_index = 7;
+    original.total_shards = 10;
+    original.shard_data = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 100, 200, 255};
+    
+    // Serialize in old mode (without bitfields)
+    auto serialized_old = original.serialize_payload();
+    
+    // Add message type prefix
+    std::vector<uint8_t> message_old;
+    message_old.reserve(1 + serialized_old.size());
+    message_old.push_back(static_cast<uint8_t>(MessageType::ErasureCoded));
+    message_old.insert(message_old.end(), serialized_old.begin(), serialized_old.end());
+    
+    // Deserialize (should work - old format is compatible)
+    auto deserialized_msg = NetworkMessageCodec::deserialize(message_old);
+    ASSERT_TRUE(deserialized_msg.has_value());
+    
+    // Should deserialize as NetDataOld
+    ASSERT_TRUE(std::holds_alternative<NetDataOld>(*deserialized_msg));
+    const NetDataOld& deserialized = std::get<NetDataOld>(*deserialized_msg);
+    
+    ASSERT_EQ(deserialized.slot, original.slot);
+    ASSERT_EQ(deserialized.source_node, original.source_node);
+    ASSERT_EQ(deserialized.shard_index, original.shard_index);
+    ASSERT_EQ(deserialized.total_shards, original.total_shards);
+    ASSERT_TRUE(deserialized.shard_data == original.shard_data);
+}
+
+TEST(netdata_compatibility_new_to_old) {
+    // Test: new format should be deserializable (forward compatibility)
+    NetDataNew original;
+    original.slot = 12345678901234ULL;
+    original.source_node = 42;
+    original.shard_index = 7;
+    original.total_shards = 10;
+    original.shard_data = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 100, 200, 255};
+    original.available_chunks = Bitfield(10);
+    original.available_chunks.set(0);
+    original.available_chunks.set(3);
+    
+    // Serialize in new mode (with bitfields)
+    auto serialized_new = original.serialize_payload();
+    
+    // Add message type prefix
+    std::vector<uint8_t> message_new;
+    message_new.reserve(1 + serialized_new.size());
+    message_new.push_back(static_cast<uint8_t>(MessageType::ErasureCoded));
+    message_new.insert(message_new.end(), serialized_new.begin(), serialized_new.end());
+    
+    // Deserialize (should work - new format is compatible)
+    auto deserialized_msg = NetworkMessageCodec::deserialize(message_new);
+    ASSERT_TRUE(deserialized_msg.has_value());
+    
+    // Should deserialize as NetDataNew
+    ASSERT_TRUE(std::holds_alternative<NetDataNew>(*deserialized_msg));
+    const NetDataNew& deserialized = std::get<NetDataNew>(*deserialized_msg);
+    
+    ASSERT_EQ(deserialized.slot, original.slot);
+    ASSERT_EQ(deserialized.source_node, original.source_node);
+    ASSERT_EQ(deserialized.shard_index, original.shard_index);
+    ASSERT_EQ(deserialized.total_shards, original.total_shards);
+    ASSERT_TRUE(deserialized.shard_data == original.shard_data);
+    
+    // Bitfield should be preserved
+    ASSERT_EQ(deserialized.available_chunks.size(), original.available_chunks.size());
+    ASSERT_EQ(deserialized.available_chunks.count(), original.available_chunks.count());
+    ASSERT_TRUE(deserialized.available_chunks.check(0));
+    ASSERT_TRUE(deserialized.available_chunks.check(3));
+}
+
 // =============== Routing Tests ===============
 
 TEST(routing_encode) {
     constexpr size_t n_validators = 8;
-    Routing routing(n_validators);
+    Routing<false> routing(n_validators);  // Use old mode for this test
     
     std::vector<uint8_t> data(250);
     for (size_t i = 0; i < data.size(); ++i) {
@@ -388,7 +541,7 @@ TEST(routing_shard_size_1200_bytes) {
     constexpr size_t chunk_size = 1200;
     constexpr size_t data_size = 256 * 1024;  // 256 Кб
     
-    Routing routing(n_nodes, chunk_size);
+    Routing<false> routing(n_nodes, chunk_size);
     
     std::vector<uint8_t> data(data_size);
     for (size_t i = 0; i < data.size(); ++i) {
@@ -423,7 +576,7 @@ TEST(routing_shard_size_4kb) {
     constexpr size_t chunk_size = 4096;
     constexpr size_t data_size = 256 * 1024;  // 256 Кб
     
-    Routing routing(n_nodes, chunk_size);
+    Routing<false> routing(n_nodes, chunk_size);
     
     std::vector<uint8_t> data(data_size);
     for (size_t i = 0; i < data.size(); ++i) {
@@ -454,7 +607,7 @@ TEST(routing_shard_size_8kb) {
     constexpr size_t chunk_size = 8192;
     constexpr size_t data_size = 256 * 1024;  // 256 Кб
     
-    Routing routing(n_nodes, chunk_size);
+    Routing<false> routing(n_nodes, chunk_size);
     
     std::vector<uint8_t> data(data_size);
     for (size_t i = 0; i < data.size(); ++i) {
@@ -488,7 +641,7 @@ TEST(routing_round_robin_more_shards_than_nodes) {
     constexpr size_t chunk_size = 1200;
     constexpr size_t data_size = 256 * 1024;  // 256 Кб (создаст много шардов)
     
-    Routing routing(n_nodes, chunk_size, Config::kRecoveryRatio);
+    Routing<false> routing(n_nodes, chunk_size, Config::kRecoveryRatio);
     
     std::vector<uint8_t> data(data_size);
     for (size_t i = 0; i < data.size(); ++i) {
@@ -541,7 +694,7 @@ TEST(routing_round_robin_less_shards_than_nodes) {
     constexpr size_t chunk_size = 8192;  // Большой chunk_size создаст меньше шардов
     constexpr size_t data_size = 16 * 1024;  // Маленький размер данных
     
-    Routing routing(n_nodes, chunk_size, Config::kRecoveryRatio);
+    Routing<false> routing(n_nodes, chunk_size, Config::kRecoveryRatio);
     
     std::vector<uint8_t> data(data_size);
     for (size_t i = 0; i < data.size(); ++i) {
@@ -575,7 +728,7 @@ TEST(routing_round_robin_equal_shards_and_nodes) {
     constexpr size_t chunk_size = 1200;
     constexpr size_t data_size = 8 * 1024;  // Размер данных, который создаст примерно n_nodes шардов
     
-    Routing routing(n_nodes, chunk_size, Config::kRecoveryRatio);
+    Routing<false> routing(n_nodes, chunk_size, Config::kRecoveryRatio);
     
     std::vector<uint8_t> data(data_size);
     for (size_t i = 0; i < data.size(); ++i) {
@@ -627,7 +780,7 @@ TEST(full_integration) {
     
     // Use Routing for encoding
     // Используем chunk_size по умолчанию из Config
-    Routing routing(n_validators, Config::kChunkSize, Config::kRecoveryRatio);
+    Routing<false> routing(n_validators, Config::kChunkSize, Config::kRecoveryRatio);
     auto shards = routing.encode_data(test_data, 1, 0);
     
     // Теперь возвращаются все шарды, созданные encoder'ом
@@ -839,7 +992,7 @@ TEST(network_message_type_detection) {
     ASSERT_TRUE(!NetworkMessageCodec::is_erasure_coded(gossip_serialized));
     
     // Create NetData
-    NetData net_data;
+    NetDataNew net_data;
     net_data.slot = 1;
     net_data.source_node = 0;
     net_data.shard_index = 0;
@@ -1051,8 +1204,8 @@ TEST(bitfield_merge_size_mismatch) {
 }
 
 TEST(netdata_with_bitfield) {
-    // Test: NetData serialization with bitfield
-    NetData original;
+    // Test: NetData serialization with bitfield (new mode)
+    NetDataNew original;
     original.slot = 12345678901234ULL;
     original.source_node = 42;
     original.shard_index = 7;
@@ -1065,16 +1218,16 @@ TEST(netdata_with_bitfield) {
     original.available_chunks.set(3);
     original.available_chunks.set(7);
     
-    // Serialize via NetworkMessageCodec
+    // Serialize via NetworkMessageCodec with bitfields enabled
     NetworkMessage message = original;
-    auto serialized = NetworkMessageCodec::serialize(message);
+    auto serialized = NetworkMessageCodec::serialize(message, true);
     
     // Deserialize
     auto deserialized_msg = NetworkMessageCodec::deserialize(serialized);
     ASSERT_TRUE(deserialized_msg.has_value());
     
-    ASSERT_TRUE(std::holds_alternative<NetData>(*deserialized_msg));
-    const NetData& deserialized = std::get<NetData>(*deserialized_msg);
+    ASSERT_TRUE(std::holds_alternative<NetDataNew>(*deserialized_msg));
+    const NetDataNew& deserialized = std::get<NetDataNew>(*deserialized_msg);
     
     // Check basic fields
     ASSERT_EQ(deserialized.slot, original.slot);
@@ -1123,7 +1276,6 @@ TEST(bitfield_forwarding_logic_peer_needs_chunk) {
 TEST(bitfield_forwarding_logic_peer_has_chunk) {
     // Test: don't send if peer already has chunk
     constexpr uint32_t total_shards = 10;
-    constexpr uint32_t recovery_threshold = 4;
     
     // Peer has chunks 0, 1, 2, 5 (4 chunks, equal to threshold)
     Bitfield peer_bitfield(total_shards);
@@ -1231,13 +1383,13 @@ TEST(netdata_size_calculation) {
     size_t expected_size = 1 + 8 + 4 + 4 + 4 + 4 + shard_size_100 + 4 + 8 + (validators_10 + 7) / 8;
     
     // Create NetData to test actual serialization
-    NetData test_data;
+    NetDataNew test_data;
     test_data.slot = 1;
     test_data.source_node = 0;
     test_data.shard_index = 0;
     test_data.total_shards = static_cast<uint32_t>(validators_10);
     test_data.shard_data.resize(shard_size_100);
-    test_data.available_chunks = Bitfield(validators_10);
+    test_data.available_chunks = Bitfield(validators_10);  // Initialize bitfield for new mode
     
     // Serialize via NetworkMessageCodec
     NetworkMessage message = test_data;
@@ -1297,6 +1449,10 @@ int main() {
     
     // NetData tests
     RUN_TEST(netdata_serialization);
+    RUN_TEST(netdata_serialization_old_mode);
+    RUN_TEST(netdata_serialization_new_mode);
+    RUN_TEST(netdata_compatibility_old_to_new);
+    RUN_TEST(netdata_compatibility_new_to_old);
     
     // Routing tests
     RUN_TEST(routing_encode);
