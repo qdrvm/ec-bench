@@ -19,9 +19,6 @@ struct Config {
     // Chunk size in bytes (will be adjusted to fit MTU)
     static constexpr size_t kChunkSize = 1200;
     
-    // Generated data size: 256 KB
-    static constexpr size_t kDataSize = 256 * 1024;
-    
     // Network MTU (Maximum Transmission Unit) for Ethernet
     static constexpr size_t kMTU = 1500;
     

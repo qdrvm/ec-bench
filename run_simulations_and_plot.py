@@ -226,61 +226,31 @@ def restore_config(backup_path):
 
 
 def update_config(data_size_kb: int, chunk_size: int):
-    """Обновляет config.hpp с новыми параметрами"""
+    """Обновляет config.hpp с новыми параметрами (только chunk_size, data_size теперь передается через командную строку)"""
     with open(CONFIG_HPP, 'r') as f:
         content = f.read()
     
     # Проверяем текущие значения перед обновлением
-    data_size_match = re.search(r'static constexpr size_t kDataSize = (\d+)(?:\s*\*\s*1024)?;', content)
     chunk_size_match = re.search(r'static constexpr size_t kChunkSize = (\d+);', content)
-    
-    if data_size_match:
-        current_data_size = int(data_size_match.group(1))
-        if '*' in data_size_match.group(0):
-            current_data_size *= 1024
-    else:
-        current_data_size = None
     
     if chunk_size_match:
         current_chunk_size = int(chunk_size_match.group(1))
     else:
         current_chunk_size = None
     
-    # Обновляем kDataSize
-    # Поддерживаем оба формата: "число * 1024" и просто "число"
-    data_size_bytes = data_size_kb * 1024
-    # Ищем строку с kDataSize и заменяем значение независимо от формата
-    new_content = re.sub(
-        r'(static constexpr size_t kDataSize = )\d+(?:\s*\*\s*1024)?(;)',
-        r'\g<1>' + str(data_size_bytes) + r'\g<2>',
-        content
-    )
-    
-    # Проверяем, что замена произошла
-    if new_content == content:
-        print(f"  ⚠️  Предупреждение: kDataSize не был обновлен!")
-    
-    # Обновляем kChunkSize
+    # Обновляем только kChunkSize (kDataSize больше не используется, передается через командную строку)
     new_content = re.sub(
         r'(static constexpr size_t kChunkSize = )\d+(;)',
         r'\g<1>' + str(chunk_size) + r'\g<2>',
-        new_content
+        content
     )
     
     # Проверяем, что замена произошла
     if new_content == content:
         print(f"  ⚠️  Предупреждение: kChunkSize не был обновлен!")
     
-    # Проверяем, что значения действительно обновились
-    verify_data_size_match = re.search(r'static constexpr size_t kDataSize = (\d+)(?:\s*\*\s*1024)?;', new_content)
+    # Проверяем, что значение действительно обновилось
     verify_chunk_size_match = re.search(r'static constexpr size_t kChunkSize = (\d+);', new_content)
-    
-    if verify_data_size_match:
-        verify_data_size = int(verify_data_size_match.group(1))
-        if '*' in verify_data_size_match.group(0):
-            verify_data_size *= 1024
-        if verify_data_size != data_size_bytes:
-            print(f"  ⚠️  Ошибка: kDataSize не обновился правильно! Ожидалось {data_size_bytes}, получено {verify_data_size}")
     
     if verify_chunk_size_match:
         verify_chunk_size = int(verify_chunk_size_match.group(1))
@@ -290,10 +260,11 @@ def update_config(data_size_kb: int, chunk_size: int):
     with open(CONFIG_HPP, 'w') as f:
         f.write(new_content)
     
-    print(f"  📝 Обновлен config.hpp: data_size={data_size_kb}KB ({data_size_bytes} байт), chunk_size={chunk_size} байт")
-    if current_data_size is not None and current_chunk_size is not None:
-        if current_data_size != data_size_bytes or current_chunk_size != chunk_size:
-            print(f"     (было: data_size={current_data_size} байт, chunk_size={current_chunk_size} байт)")
+    data_size_bytes = data_size_kb * 1024
+    print(f"  📝 Обновлен config.hpp: chunk_size={chunk_size} байт (data_size={data_size_kb}KB ({data_size_bytes} байт) будет передан через --data-size)")
+    if current_chunk_size is not None:
+        if current_chunk_size != chunk_size:
+            print(f"     (было: chunk_size={current_chunk_size} байт)")
 
 
 def rebuild():
@@ -349,6 +320,10 @@ def generate_shadow_config(config: Dict, use_bitfields: bool = False, additional
     # Add additional-generators if specified
     if additional_generators is not None:
         cmd.extend(['--additional-generators', str(additional_generators)])
+    
+    # Add data-size (convert KB to bytes)
+    data_size_bytes = config['data_size_kb'] * 1024
+    cmd.extend(['--data-size', str(data_size_bytes)])
     
     result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(SCRIPT_DIR))
     if result.returncode != 0:
@@ -1128,10 +1103,10 @@ def main(use_bitfields: bool = False, additional_generators: Optional[int] = Non
             print(f"  Конфигурация {i}/{len(CONFIGURATIONS)}: {config['name']}")
             print("=" * 70)
             
-            # Обновляем config.hpp
+            # Обновляем config.hpp (только chunk_size, data_size теперь передается через командную строку)
             update_config(config['data_size_kb'], config['chunk_size'])
             
-            # Перекомпилируем
+            # Перекомпилируем (только если изменился chunk_size, но перекомпилируем всегда для надежности)
             if not rebuild():
                 print(f"  ❌ Пропуск конфигурации {config['name']} из-за ошибки компиляции")
                 continue

@@ -26,6 +26,7 @@ struct CommandLineArgs {
     std::optional<size_t> targets;
     bool use_bitfields = false;  // Enable bitfield mode (new mode)
     std::optional<size_t> additional_generators;  // Number of additional generators (K)
+    std::optional<size_t> data_size;  // Data size in bytes
 };
 
 // Global flag for graceful shutdown
@@ -78,11 +79,13 @@ void print_usage(const char* program_name) {
     std::cerr << "  --targets M        Number of targets to send data (M < N, required with --neighbours)" << std::endl;
     std::cerr << "  --bitfields        Enable bitfield mode (new mode, default: disabled - old mode)" << std::endl;
     std::cerr << "  --additional-generators K  Number of additional data generators (K, default: 0)" << std::endl;
+    std::cerr << "  --data-size SIZE   Data size in bytes (default: 262144 = 256 KB)" << std::endl;
     std::cerr << std::endl;
     std::cerr << "Examples:" << std::endl;
     std::cerr << "  " << program_name << " config.json                    # Simulate all nodes with erasure coding" << std::endl;
     std::cerr << "  " << program_name << " config.json 0                  # Run node 0 with erasure coding" << std::endl;
     std::cerr << "  " << program_name << " config.json --neighbours 3 --targets 2  # Gossip mode simulation" << std::endl;
+    std::cerr << "  " << program_name << " config.json --data-size 65536   # Use 64 KB data size" << std::endl;
 }
 
 std::optional<CommandLineArgs> parse_arguments(int argc, char* argv[]) {
@@ -131,6 +134,17 @@ std::optional<CommandLineArgs> parse_arguments(int argc, char* argv[]) {
                 std::cerr << "Error: Invalid value for --additional-generators" << std::endl;
                 return std::nullopt;
             }
+        } else if (arg == "--data-size" || arg == "-d") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: --data-size requires a value" << std::endl;
+                return std::nullopt;
+            }
+            try {
+                args.data_size = std::stoull(argv[++i]);
+            } catch (const std::exception&) {
+                std::cerr << "Error: Invalid value for --data-size" << std::endl;
+                return std::nullopt;
+            }
         } else if (arg[0] != '-') {
             // Positional argument - node index
             if (!args.node_index) {
@@ -172,13 +186,15 @@ InstanceContext create_context(
     const std::optional<size_t>& neighbours,
     const std::optional<size_t>& targets,
     bool use_bitfields = false,
-    const std::optional<size_t>& additional_generators = std::nullopt
+    const std::optional<size_t>& additional_generators = std::nullopt,
+    const std::optional<size_t>& data_size = std::nullopt
 ) {
     InstanceContext context;
     context.nodes = nodes;
     context.current_index = index;
     context.use_bitfields = use_bitfields;
     context.additional_generators = additional_generators.value_or(0);
+    context.data_size = data_size.value_or(256 * 1024);  // Default: 256 KB
     
     if (neighbours && *neighbours != 0 && targets) {
         context.mode = NetworkMode::Gossip;
@@ -199,6 +215,9 @@ InstanceContext create_context(
         Logger::log("Node ", index, ": Additional generators = ", context.additional_generators);
     }
     
+    Logger::log("Node ", index, ": Data size = ", context.data_size, " bytes (", 
+               context.data_size / 1024, " KB)");
+    
     return context;
 }
 
@@ -208,7 +227,8 @@ void run_simulation_mode(
     const std::optional<size_t>& neighbours = std::nullopt,
     const std::optional<size_t>& targets = std::nullopt,
     bool use_bitfields = false,
-    const std::optional<size_t>& additional_generators = std::nullopt
+    const std::optional<size_t>& additional_generators = std::nullopt,
+    const std::optional<size_t>& data_size = std::nullopt
 ) {
     if (neighbours && *neighbours != 0) {
         Logger::log("Starting simulation mode with ", nodes.size(), " nodes in GOSSIP mode");
@@ -222,7 +242,7 @@ void run_simulation_mode(
     instances.reserve(nodes.size());
     
     for (size_t i = 0; i < nodes.size(); ++i) {
-        auto context = create_context(nodes, i, neighbours, targets, use_bitfields, additional_generators);
+        auto context = create_context(nodes, i, neighbours, targets, use_bitfields, additional_generators, data_size);
         
         auto result = Instance::create(context);
         
@@ -287,7 +307,8 @@ void run_single_node_mode(
     const std::optional<size_t>& neighbours = std::nullopt,
     const std::optional<size_t>& targets = std::nullopt,
     bool use_bitfields = false,
-    const std::optional<size_t>& additional_generators = std::nullopt
+    const std::optional<size_t>& additional_generators = std::nullopt,
+    const std::optional<size_t>& data_size = std::nullopt
 ) {
     Logger::log("Starting single node mode, index=", node_index);
     
@@ -296,7 +317,7 @@ void run_single_node_mode(
         return;
     }
     
-    auto context = create_context(nodes, node_index, neighbours, targets, use_bitfields, additional_generators);
+    auto context = create_context(nodes, node_index, neighbours, targets, use_bitfields, additional_generators, data_size);
     
     auto result = Instance::create(context);
     
@@ -367,10 +388,10 @@ int main(int argc, char* argv[]) {
         
         if (args.node_index) {
             // Single node mode
-            run_single_node_mode(nodes, *args.node_index, args.neighbours, args.targets, args.use_bitfields, args.additional_generators);
+            run_single_node_mode(nodes, *args.node_index, args.neighbours, args.targets, args.use_bitfields, args.additional_generators, args.data_size);
         } else {
             // Simulation mode
-            run_simulation_mode(nodes, args.neighbours, args.targets, args.use_bitfields, args.additional_generators);
+            run_simulation_mode(nodes, args.neighbours, args.targets, args.use_bitfields, args.additional_generators, args.data_size);
         }
         
     } catch (const std::exception& e) {

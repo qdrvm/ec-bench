@@ -12,9 +12,10 @@
 template<bool UseBitfields>
 class DataVerifier : public IDataVerifier<UseBitfields> {
 public:
-    DataVerifier(size_t node_index, size_t n_validators) 
+    DataVerifier(size_t node_index, size_t n_validators, size_t data_size) 
         : node_index_(node_index)
-        , n_validators_(n_validators) {
+        , n_validators_(n_validators)
+        , data_size_(data_size) {
     }
     
     ~DataVerifier() = default;
@@ -57,8 +58,8 @@ public:
                     msg.recovery_threshold = static_cast<uint32_t>(((shard.total_shards - 1) / 3) + 1);
                 }
             }
-            // Используем размер данных из конфигурации
-            msg.original_size = static_cast<uint32_t>(Config::kDataSize);
+            // Используем размер данных из контекста
+            msg.original_size = static_cast<uint32_t>(data_size_);
         }
         
         // Add shard if not yet received
@@ -199,14 +200,14 @@ private:
     
     // Verify that data matches test pattern (increment)
     bool verify_test_data(const std::vector<uint8_t>& data) const {
-        if (data.size() != Config::kDataSize) {
+        if (data.size() != data_size_) {
             Logger::log("Node ", node_index_, ": Data size mismatch: ", 
-                       data.size(), " vs expected ", Config::kDataSize);
+                       data.size(), " vs expected ", data_size_);
             return false;
         }
         
         const uint32_t* data_ptr = reinterpret_cast<const uint32_t*>(data.data());
-        size_t word_count = Config::kDataSize / sizeof(uint32_t);
+        size_t word_count = data_size_ / sizeof(uint32_t);
         
         for (size_t i = 0; i < word_count; ++i) {
             if (data_ptr[i] != static_cast<uint32_t>(i)) {
@@ -221,6 +222,7 @@ private:
     
     size_t node_index_;
     size_t n_validators_;
+    size_t data_size_;
     mutable std::mutex mutex_;
     VerifierStats stats_;
     std::map<MessageKey, PendingMessage> pending_messages_;

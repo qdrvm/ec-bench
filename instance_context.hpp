@@ -23,5 +23,6 @@ struct InstanceContext {
     std::optional<GossipConfig> gossip_config;  // Gossip settings (if mode == Gossip)
     bool use_bitfields = false;  // Enable bitfield mode (new mode from commit e73906dd)
     size_t additional_generators = 0;  // Number of additional data generators (K)
+    size_t data_size = 256 * 1024;  // Data size in bytes (default: 256 KB)
 };
 

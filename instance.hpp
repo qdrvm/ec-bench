@@ -66,14 +66,14 @@ private:
     explicit Instance(const InstanceContext& context) 
         : context_(context)
         , network_(Network::create(context))
-        , data_source_(std::make_unique<DataSource>(context.current_index, context.nodes.size(), context.additional_generators)) {
+        , data_source_(std::make_unique<DataSource>(context.current_index, context.nodes.size(), context.data_size, context.additional_generators)) {
         // Create routing and verifier based on use_bitfields flag
         if (context.use_bitfields) {
             routing_ = std::make_unique<Routing<true>>(context.nodes.size(), Config::kChunkSize, Config::kRecoveryRatio);
-            data_verifier_ = std::make_unique<DataVerifier<true>>(context.current_index, context.nodes.size());
+            data_verifier_ = std::make_unique<DataVerifier<true>>(context.current_index, context.nodes.size(), context.data_size);
         } else {
             routing_ = std::make_unique<Routing<false>>(context.nodes.size(), Config::kChunkSize, Config::kRecoveryRatio);
-            data_verifier_ = std::make_unique<DataVerifier<false>>(context.current_index, context.nodes.size());
+            data_verifier_ = std::make_unique<DataVerifier<false>>(context.current_index, context.nodes.size(), context.data_size);
         }
     }
     
@@ -591,14 +591,14 @@ private:
     
     bool verify_gossip_data(const GossipData& gossip_data) const {
         // Check that data matches test pattern (increment)
-        if (gossip_data.data.size() != Config::kDataSize) {
+        if (gossip_data.data.size() != context_.data_size) {
             Logger::log("Node ", context_.current_index, ": Gossip data size mismatch: ", 
-                       gossip_data.data.size(), " vs expected ", Config::kDataSize);
+                       gossip_data.data.size(), " vs expected ", context_.data_size);
             return false;
         }
         
         const uint32_t* data_ptr = reinterpret_cast<const uint32_t*>(gossip_data.data.data());
-        size_t word_count = Config::kDataSize / sizeof(uint32_t);
+        size_t word_count = context_.data_size / sizeof(uint32_t);
         
         for (size_t i = 0; i < word_count; ++i) {
             if (data_ptr[i] != static_cast<uint32_t>(i)) {

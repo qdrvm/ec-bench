@@ -14,6 +14,7 @@
 #   --atlas-path PATH      Path to Atlas GML file (for --topology atlas)
 #   --bitfields            Enable bitfield mode (for EC mode only)
 #   --additional-generators K  Number of additional data generators (K, default: 0)
+#   --data-size SIZE       Data size in bytes (default: 262144 = 256 KB)
 #
 # Examples:
 #   ./generate_shadow_config.sh --nodes 1000 --time 200s --mode ec
@@ -34,6 +35,7 @@ ATLAS_PATH=""
 BASE_PORT=8080
 USE_BITFIELDS=false
 ADDITIONAL_GENERATORS=""
+DATA_SIZE=""
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -72,6 +74,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --additional-generators)
       ADDITIONAL_GENERATORS="$2"
+      shift 2
+      ;;
+    --data-size)
+      DATA_SIZE="$2"
       shift 2
       ;;
     --help|-h)
@@ -131,6 +137,9 @@ if [[ "$TOPOLOGY" == "atlas" ]]; then
 fi
 if [[ -n "$ADDITIONAL_GENERATORS" ]]; then
   echo "  Additional generators: $ADDITIONAL_GENERATORS"
+fi
+if [[ -n "$DATA_SIZE" ]]; then
+  echo "  Data size: $DATA_SIZE bytes ($((DATA_SIZE / 1024)) KB)"
 fi
 echo "======================================================"
 
@@ -218,6 +227,10 @@ for i in $(seq 0 $((NODE_COUNT-1))); do
     if [[ -n "$ADDITIONAL_GENERATORS" ]]; then
       ARGS="$ARGS --additional-generators $ADDITIONAL_GENERATORS"
     fi
+  fi
+  # Add data-size if specified
+  if [[ -n "$DATA_SIZE" ]]; then
+    ARGS="$ARGS --data-size $DATA_SIZE"
   fi
   
   cat >> "$YAML_FILE" << YAML_EOF

@@ -10,9 +10,10 @@
 
 class DataSource : public IDataSource {
 public:
-    DataSource(size_t node_index, size_t node_count, size_t additional_generators = 0)
+    DataSource(size_t node_index, size_t node_count, size_t data_size, size_t additional_generators = 0)
         : node_index_(node_index)
         , node_count_(node_count)
+        , data_size_(data_size)
         , additional_generators_(additional_generators)
         , stop_flag_(false) {
     }
@@ -111,11 +112,11 @@ private:
                 Logger::log("Node ", node_index_, ": Generating data for slot ", current_slot);
                 
                 // Generate test data
-                std::vector<uint8_t> data(Config::kDataSize);
+                std::vector<uint8_t> data(data_size_);
                 
                 // Fill data with increment
                 uint32_t* data_ptr = reinterpret_cast<uint32_t*>(data.data());
-                size_t word_count = Config::kDataSize / sizeof(uint32_t);
+                size_t word_count = data_size_ / sizeof(uint32_t);
                 
                 for (size_t i = 0; i < word_count; ++i) {
                     data_ptr[i] = static_cast<uint32_t>(i);
@@ -130,6 +131,7 @@ private:
     
     size_t node_index_;
     size_t node_count_;
+    size_t data_size_;
     size_t additional_generators_;
     std::atomic<bool> stop_flag_;
 };
